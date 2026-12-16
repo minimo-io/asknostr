@@ -52,6 +52,7 @@ import {
   BOT_COMMANDS,
   formatCommandHelp,
   formatUserStats,
+  formatUnknownCommand,
   parsePrivateBotCommand,
   parsePublicBotCommand,
 } from "../src/nostr/commands.ts";
@@ -84,7 +85,7 @@ describe("command parsing and user-scoped stats", () => {
     expect(parsePrivateBotCommand("/STATUS")).toEqual({ kind: "status" });
     expect(parsePrivateBotCommand("/help")).toEqual({ kind: "help" });
     expect(parsePrivateBotCommand("/transparency")).toEqual({ kind: "transparency" });
-    expect(parsePrivateBotCommand("/balance")).toEqual({ kind: "balance" });
+    expect(parsePrivateBotCommand("/balance")).toEqual({ kind: "unknown", name: "balance" });
     expect(parsePrivateBotCommand("/models")).toEqual({ kind: "models" });
     expect(parsePrivateBotCommand("/config/model 2")).toEqual({ kind: "config_model", index: 2 });
   });
@@ -102,7 +103,6 @@ describe("command parsing and user-scoped stats", () => {
       "models",
       "config",
       "config/model N",
-      "balance",
     ]);
     expect(formatCommandHelp()).toContain("/transparency");
     expect(help).toContain("Available commands:");
@@ -113,6 +113,16 @@ describe("command parsing and user-scoped stats", () => {
     const publicHelp = formatCommandHelp(false);
     expect(publicHelp).not.toContain("/models");
     expect(publicHelp.split("\n")).toHaveLength(4);
+  });
+
+  test("shows formatted help after an unknown command, filtered for the conversation", () => {
+    expect(formatUnknownCommand("stats")).toBe(
+      `Unknown command /stats.\n${formatCommandHelp()}`,
+    );
+    const publicResponse = formatUnknownCommand("bogus", false);
+    expect(publicResponse).toBe(`Unknown command /bogus.\n${formatCommandHelp(false)}`);
+    expect(publicResponse).toContain("/status — Shows your request totals and balance or free-account status.");
+    expect(publicResponse).not.toContain("/models");
   });
 
   test("formats Zap totals as NIP-57 receipts, not wallet balance", () => {

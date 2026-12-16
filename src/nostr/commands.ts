@@ -8,7 +8,6 @@ export type ParsedBotCommand =
   | { kind: "models" }
   | { kind: "config" }
   | { kind: "config_model"; index: number }
-  | { kind: "balance" }
   | { kind: "unknown"; name: string };
 
 export const BOT_COMMANDS = [
@@ -20,7 +19,7 @@ export const BOT_COMMANDS = [
   {
     kind: "status",
     name: "status",
-    description: "Shows your request totals and account balance.",
+    description: "Shows your request totals and balance or free-account status.",
   },
   {
     kind: "transparency",
@@ -41,11 +40,6 @@ export const BOT_COMMANDS = [
     kind: "config_model",
     name: "config/model N",
     description: "Selects model number N.",
-  },
-  {
-    kind: "balance",
-    name: "balance",
-    description: "Shows your available credits in sats.",
   },
 ] as const;
 
@@ -164,7 +158,6 @@ export function formatModels(models: AvailableModel[], selected?: AvailableModel
   ].join("\n");
 }
 
-export function formatUnknownCommand(name: string): string {
-  const available = BOT_COMMANDS.map((command) => `/${command.name}`).join(", ");
-  return `Unknown command /${name}. Available commands: ${available}.`;
+export function formatUnknownCommand(name: string, privateMessage = true): string {
+  return [`Unknown command /${name}.`, formatCommandHelp(privateMessage)].join("\n");
 }

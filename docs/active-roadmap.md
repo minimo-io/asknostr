@@ -25,7 +25,7 @@ Design, implementation details, and test evidence for the first public bot tests
 - Docker uses the same `.env` provider/model/fallback settings as local execution. The image includes OpenCode CLI 2.5.1; its XDG runtime paths use the writable `/tmp` tmpfs while the container root remains read-only.
 - Docker currently starts with OpenCode `opencode/big-pickle`. The `.env` also configures Ollama as a fallback; it is unreachable from the container, so logs contain a fallback health warning. The primary provider is OpenCode.
 - Documentation (`README.md`, `AGENT.md`, `prompts/system.md`, and all files under `docs/`) is in English. `AGENT.md` requires future project documentation to remain in English.
-- Latest verification after `/status` and free-access changes: `bun test` (30 tests, 165 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted and is listening; startup logs show OpenCode CLI with `opencode/big-pickle`. Billing remains `free`; no real Zap was sent.
+- Latest verification after consolidating balance under `/status` and bumping to 1.0.1: `bun test` (31 tests, 167 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted and is running. Billing remains `free`; no real Zap was sent.
 
 ## V1 — Production readiness
 
@@ -45,9 +45,11 @@ V1 is free: it does not require a balance or charge for queries. Keep `AGENT_ALL
 - [x] Shared command dispatcher handles public notes and private messages before model invocation.
 - [x] `/status` returns only the requesting pubkey's answered, skipped, and failed request counts, plus `Balance: Free account` or the remaining balance in sats.
 - [x] `/transparency` reports recorded NIP-57 receipt totals and uses the requested project-support description.
-- [x] `/models`, `/config`, `/config/model N`, and `/balance` are implemented. Model listing and configuration are DM-only; selections are stored canonically and checked against the environment allowlist.
+- [x] `/models`, `/config`, and `/config/model N` are implemented. Model listing and configuration are DM-only; selections are stored canonically and checked against the environment allowlist.
+- [x] `/status` is the single user command for request totals and account balance; `/balance` was removed as a duplicate.
 - [x] Verify the compact one-line `/help` formatter and public-command filtering with automated tests; deployed the update in Docker.
 - [x] `/help` is the canonical command list. No external documentation website or Nostr profile change is required.
+- [x] Unknown commands show a short error followed by the formatted `/help` list, filtered for public notes or DMs.
 
 ### Zap transparency and credits
 
@@ -74,4 +76,4 @@ Regardless of the language used in the agent conversation, all project deliverab
 
 ## Handoff
 
-The `/status`, `FREE_ACCESS_PUBKEYS`, and `/transparency` help changes are verified and running in Docker. Billing remains `free`, so payment testing still requires configuring `BILLING_MODE=credits` and a positive `AI_REPLY_PRICE_SATS`; a real Zap test remains pending.
+Unknown-command responses include the formatted, visibility-filtered help list, and `/status` is now the only user command for request totals and account balance. Package version is 1.0.1. Billing remains `free`; payment testing requires configuring `BILLING_MODE=credits`, a positive `AI_REPLY_PRICE_SATS`, and user confirmation of the small Zap amount. A real Zap test remains pending.

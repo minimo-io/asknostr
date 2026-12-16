@@ -8,19 +8,19 @@ AI can make mistakes; verify important information. The default mode is free. If
 
 ## Commands
 
-Public commands require an explicit mention of asknostr. In a DM, send the command directly; NIP-17 and NIP-04 are supported. `/models`, `/config`, `/config/model N`, and `/balance` are DM-only.
+Public commands require an explicit mention of asknostr. In a DM, send the command directly; NIP-17 and NIP-04 are supported. `/models`, `/config`, and `/config/model N` are DM-only.
 
 | Command | Description | Public note | Private message |
 | --- | --- | --- | --- |
 | `/help` | Lists available commands. | Mention asknostr and write `/help` | `/help` |
-| `/status` | Shows your answered, skipped, and failed requests, plus your balance or free-account status. | `@asknostr /status` or `nostr:<asknostr mention> /status` | `/status` |
+| `/status` | Shows your request totals and balance or free-account status. | `@asknostr /status` or `nostr:<asknostr mention> /status` | `/status` |
 | `/transparency` | Shows the balance for the project. Zap to keep it online. | Mention asknostr and write `/transparency` | `/transparency` |
 | `/models` | Lists models explicitly enabled by the administrator. | Not available | `/models` |
 | `/config` | Shows your selected model. | Not available | `/config` |
 | `/config/model N` | Selects model number N from `/models`. | Not available | `/config/model 2` |
-| `/balance` | Shows your recorded internal credits in sats. | Not available | `/balance` |
 
 The bot's `/help` response is the canonical command list. It is intentionally compact; this file is a local reference.
+If a command is unknown, the bot explains that and follows with the same formatted command list as `/help` (public commands in a public note, all commands in a DM).
 
 `FREE_ACCESS_PUBKEYS` is a comma-separated list of `npub` or hex pubkeys that receive free AI answers when credits billing is enabled. `/status` reports `Balance: Free account` for those users; other users see their available credits in sats.
 

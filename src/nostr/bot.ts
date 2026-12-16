@@ -459,8 +459,6 @@ export class AskNostrBot {
         this.store.setUserModel(pubkey, model.provider, model.model, nowSec);
          response = `Model updated: ${model.label} (${model.provider}/${model.model}).`;
       }
-    } else if (command?.kind === "balance") {
-       response = `Available credits: ${this.store.getUserBalanceSats(pubkey)} sats.`;
     } else if (command?.kind === "unknown") {
       response = formatUnknownCommand(command.name);
     } else {
@@ -674,8 +672,8 @@ export class AskNostrBot {
           this.zapReceiptPubkey,
         );
       } else if (command?.kind === "unknown") {
-        responseContent = formatUnknownCommand(command.name);
-      } else if (["models", "config", "config_model", "balance"].includes(command?.kind ?? "")) {
+        responseContent = formatUnknownCommand(command.name, false);
+      } else if (["models", "config", "config_model"].includes(command?.kind ?? "")) {
          responseContent = "That command is available by DM only. Send /help in a private message.";
       } else {
         const reconstructed = await this.threads.reconstruct(event);
@@ -695,7 +693,7 @@ export class AskNostrBot {
           !this.config.billing.freeAccessPubkeys.has(event.pubkey)
         ) {
           if (!this.store.debitForRequest(event.pubkey, event.id, this.config.billing.answerPriceSats, nowSec)) {
-             responseContent = `Insufficient credits. Price per answer: ${this.config.billing.answerPriceSats} sats. Check /balance by DM.`;
+             responseContent = `Insufficient credits. Price per answer: ${this.config.billing.answerPriceSats} sats. Check /status in a DM.`;
           } else {
             chargedSats = this.config.billing.answerPriceSats;
             answer = await this.agent.answer(contextPrompt, selected);
