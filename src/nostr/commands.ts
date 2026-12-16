@@ -13,40 +13,39 @@ export type ParsedBotCommand =
 
 export const BOT_COMMANDS = [
   {
+    kind: "help",
     name: "help",
-    description: "Muestra los comandos disponibles y cómo usarlos.",
-    publicUsage: "Menciona a asknostr y escribe /help",
-    privateUsage: "/help",
+    description: "Muestra esta lista.",
   },
   {
+    kind: "stats",
     name: "stats",
-    description: "Muestra tus solicitudes respondidas, omitidas y fallidas.",
-    publicUsage: "Menciona a asknostr y escribe /stats",
-    privateUsage: "/stats",
+    description: "Tus solicitudes respondidas, omitidas y fallidas.",
   },
   {
+    kind: "transparency",
     name: "transparency",
-    description: "Muestra los Zaps de Nostr registrados, sin presentarlos como saldo de la wallet.",
-    publicUsage: "Menciona a asknostr y escribe /transparency",
-    privateUsage: "/transparency",
+    description: "Zaps Nostr registrados; no es saldo de wallet.",
   },
   {
+    kind: "models",
     name: "models",
-    description: "Muestra los modelos que el administrador habilitó.",
-    publicUsage: "Solo por DM",
-    privateUsage: "/models",
+    description: "Modelos habilitados para elegir.",
   },
   {
+    kind: "config",
     name: "config",
-    description: "Muestra tu modelo personal y cómo cambiarlo.",
-    publicUsage: "Solo por DM",
-    privateUsage: "/config/model N",
+    description: "Muestra tu modelo seleccionado.",
   },
   {
+    kind: "config_model",
+    name: "config/model N",
+    description: "Cambia al modelo numerado.",
+  },
+  {
+    kind: "balance",
     name: "balance",
-    description: "Muestra tus créditos disponibles.",
-    publicUsage: "Solo por DM",
-    privateUsage: "/balance",
+    description: "Créditos disponibles en sats.",
   },
 ] as const;
 
@@ -112,7 +111,8 @@ function parseCommandBody(content: string): ParsedBotCommand | undefined {
   }
   if (args) return { kind: "unknown", name };
   const definition = BOT_COMMANDS.find((command) => command.name === name);
-  return definition ? { kind: definition.name } : { kind: "unknown", name };
+  if (!definition || definition.kind === "config_model") return { kind: "unknown", name };
+  return { kind: definition.kind };
 }
 
 export function parsePublicBotCommand(
@@ -148,10 +148,7 @@ export function formatCommandHelp(privateMessage = true): string {
   const commands = privateMessage ? BOT_COMMANDS : BOT_COMMANDS.slice(0, 3);
   return [
     "Comandos disponibles:",
-    ...commands.map(
-      (command) =>
-        `/${command.name} — ${command.description}\n  Público: ${command.publicUsage}\n  Privado: ${command.privateUsage}`,
-    ),
+    ...commands.map((command) => `/${command.name} — ${command.description}`),
   ].join("\n");
 }
 

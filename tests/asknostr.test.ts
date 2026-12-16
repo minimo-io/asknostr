@@ -94,8 +94,6 @@ describe("command parsing and user-scoped stats", () => {
     for (const command of BOT_COMMANDS) {
       expect(help).toContain(`/${command.name}`);
       expect(help).toContain(command.description);
-      expect(help).toContain(command.publicUsage);
-      expect(help).toContain(command.privateUsage);
     }
     expect(BOT_COMMANDS.map((command) => command.name)).toEqual([
       "help",
@@ -103,9 +101,16 @@ describe("command parsing and user-scoped stats", () => {
       "transparency",
       "models",
       "config",
+      "config/model N",
       "balance",
     ]);
     expect(formatCommandHelp()).toContain("/transparency");
+    expect(help).not.toContain("Público:");
+    expect(help).not.toContain("Privado:");
+    expect(help.split("\n")).toHaveLength(BOT_COMMANDS.length + 1);
+    const publicHelp = formatCommandHelp(false);
+    expect(publicHelp).not.toContain("/models");
+    expect(publicHelp.split("\n")).toHaveLength(4);
   });
 
   test("formats Zap totals as NIP-57 receipts, not wallet balance", () => {

@@ -15,7 +15,7 @@ Plug a Nostr identity (`NOSTR_SECRET_KEY`) into `.env`, choose your agent engine
 
 ## Bot Behavior
 
-The bot replies to explicit mentions and direct replies to its own notes. Replies are public, use thread context, and may be incorrect. V1 is free. The bot's `/help` command is the source of truth for currently available commands; see [the local guide (Spanish)](docs/GUIDE.md) as a quick reference.
+The bot replies to explicit mentions and direct replies to its own notes. Replies are public, use thread context, and may be incorrect. V1 is free. The bot's `/help` command is the source of truth for currently available commands; see [the local user guide](docs/GUIDE.md) as a quick reference.
 
 ## Prerequisites
 
@@ -36,7 +36,7 @@ cp .env.example .env
 chmod 600 .env
 bun run keygen      # Paste NOSTR_SECRET_KEY=nsec1... into .env
 bun run doctor      # Check key, SQLite, and provider configuration
-bun run ask "Responde exactamente: ASK NOSTR READY" # Verify real model inference before going online
+bun run ask "Reply exactly: ASK NOSTR READY" # Verify real model inference before going online
 bun run start       # Start listening & replying on Nostr relays
 ```
 
