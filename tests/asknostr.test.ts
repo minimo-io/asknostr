@@ -91,7 +91,8 @@ describe("command parsing and user-scoped stats", () => {
   });
 
   test("builds help dynamically from the implemented command catalog", () => {
-    const help = formatCommandHelp();
+    const pricing = { mode: "credits" as const, answerPriceSats: 12 };
+    const help = formatCommandHelp(true, pricing);
     for (const command of BOT_COMMANDS) {
       expect(help).toContain(`/${command.name}`);
       expect(help).toContain(command.description);
@@ -104,23 +105,32 @@ describe("command parsing and user-scoped stats", () => {
       "config",
       "config/model N",
     ]);
-    expect(formatCommandHelp()).toContain("/transparency");
+    expect(formatCommandHelp(true, pricing)).toContain("/transparency");
+    expect(help).toContain("Each AI answer costs 12 sats. Commands are free.");
+    expect(formatCommandHelp(true, { mode: "credits", answerPriceSats: 37 })).toContain(
+      "Each AI answer costs 37 sats. Commands are free.",
+    );
+    expect(formatCommandHelp(true, { mode: "free" })).toContain(
+      "AI answers are currently free. Commands are free.",
+    );
     expect(help).toContain("Available commands:");
     expect(help).not.toContain("Public:");
     expect(help).not.toContain("Private:");
     expect(help).not.toContain("Muestra");
-    expect(help.split("\n")).toHaveLength(BOT_COMMANDS.length + 1);
-    const publicHelp = formatCommandHelp(false);
+    expect(help.split("\n")).toHaveLength(BOT_COMMANDS.length + 3);
+    const publicHelp = formatCommandHelp(false, pricing);
     expect(publicHelp).not.toContain("/models");
-    expect(publicHelp.split("\n")).toHaveLength(4);
+    expect(publicHelp).toContain("Each AI answer costs 12 sats. Commands are free.");
+    expect(publicHelp.split("\n")).toHaveLength(6);
   });
 
   test("shows formatted help after an unknown command, filtered for the conversation", () => {
-    expect(formatUnknownCommand("stats")).toBe(
-      `Unknown command /stats.\n${formatCommandHelp()}`,
+    const pricing = { mode: "credits" as const, answerPriceSats: 12 };
+    expect(formatUnknownCommand("stats", true, pricing)).toBe(
+      `Unknown command /stats.\n${formatCommandHelp(true, pricing)}`,
     );
-    const publicResponse = formatUnknownCommand("bogus", false);
-    expect(publicResponse).toBe(`Unknown command /bogus.\n${formatCommandHelp(false)}`);
+    const publicResponse = formatUnknownCommand("bogus", false, pricing);
+    expect(publicResponse).toBe(`Unknown command /bogus.\n${formatCommandHelp(false, pricing)}`);
     expect(publicResponse).toContain("/status — Shows your request totals and balance or free-account status.");
     expect(publicResponse).not.toContain("/models");
   });
@@ -288,10 +298,11 @@ describe("command parsing and user-scoped stats", () => {
         failed: 1,
       });
       const formatted = formatUserStats(store.getUserRequestStats(alice.pk), "42 sats");
-      expect(formatted).toContain("Answered: 1");
-      expect(formatted).toContain("Balance: 42 sats");
+      expect(formatted).toBe(
+        "Balance: 42 sats\n\nYour asknostr stats:\n• Answered: 1\n• Skipped: 1\n• Failed: 0",
+      );
       expect(formatUserStats(store.getUserRequestStats(alice.pk), "Free account")).toContain(
-        "Balance: Free account",
+        "Balance: Free account\n\nYour asknostr stats:",
       );
     } finally {
       store.close();

@@ -436,7 +436,7 @@ export class AskNostrBot {
       : undefined;
     let response: string;
     if (command?.kind === "help") {
-      response = formatCommandHelp(true);
+      response = formatCommandHelp(true, this.config.billing);
     } else if (command?.kind === "status") {
       response = formatUserStats(
         this.store.getUserRequestStats(pubkey),
@@ -460,7 +460,7 @@ export class AskNostrBot {
          response = `Model updated: ${model.label} (${model.provider}/${model.model}).`;
       }
     } else if (command?.kind === "unknown") {
-      response = formatUnknownCommand(command.name);
+      response = formatUnknownCommand(command.name, true, this.config.billing);
     } else {
        response = "Private messages currently support commands only. Try /help.";
     }
@@ -660,7 +660,7 @@ export class AskNostrBot {
       });
 
       if (command?.kind === "help") {
-        responseContent = formatCommandHelp(false);
+        responseContent = formatCommandHelp(false, this.config.billing);
       } else if (command?.kind === "status") {
         responseContent = formatUserStats(
           this.store.getUserRequestStats(event.pubkey),
@@ -672,7 +672,7 @@ export class AskNostrBot {
           this.zapReceiptPubkey,
         );
       } else if (command?.kind === "unknown") {
-        responseContent = formatUnknownCommand(command.name, false);
+        responseContent = formatUnknownCommand(command.name, false, this.config.billing);
       } else if (["models", "config", "config_model"].includes(command?.kind ?? "")) {
          responseContent = "That command is available by DM only. Send /help in a private message.";
       } else {

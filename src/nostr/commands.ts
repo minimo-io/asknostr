@@ -1,5 +1,5 @@
 import { nip19 } from "nostr-tools";
-import type { AvailableModel } from "../config.ts";
+import type { AvailableModel, BillingMode } from "../config.ts";
 
 export type ParsedBotCommand =
   | { kind: "help" }
@@ -129,21 +129,33 @@ export interface UserRequestStats {
   failed: number;
 }
 
+export interface HelpPricing {
+  mode: BillingMode;
+  answerPriceSats?: number;
+}
+
 export function formatUserStats(stats: UserRequestStats, balance: string): string {
   return [
+    `Balance: ${balance}`,
+    "",
     "Your asknostr stats:",
     `• Answered: ${stats.replied}`,
     `• Skipped: ${stats.skipped}`,
     `• Failed: ${stats.failed}`,
-    `Balance: ${balance}`,
   ].join("\n");
 }
 
-export function formatCommandHelp(privateMessage = true): string {
+export function formatCommandHelp(privateMessage: boolean, pricing: HelpPricing): string {
   const commands = privateMessage ? BOT_COMMANDS : BOT_COMMANDS.slice(0, 3);
+  const pricingNotice =
+    pricing.mode === "credits" && pricing.answerPriceSats
+      ? `Each AI answer costs ${pricing.answerPriceSats} sats. Commands are free.`
+      : "AI answers are currently free. Commands are free.";
   return [
     "Available commands:",
     ...commands.map((command) => `/${command.name} — ${command.description}`),
+    "",
+    pricingNotice,
   ].join("\n");
 }
 
@@ -158,6 +170,10 @@ export function formatModels(models: AvailableModel[], selected?: AvailableModel
   ].join("\n");
 }
 
-export function formatUnknownCommand(name: string, privateMessage = true): string {
-  return [`Unknown command /${name}.`, formatCommandHelp(privateMessage)].join("\n");
+export function formatUnknownCommand(
+  name: string,
+  privateMessage: boolean,
+  pricing: HelpPricing,
+): string {
+  return [`Unknown command /${name}.`, formatCommandHelp(privateMessage, pricing)].join("\n");
 }
