@@ -15,6 +15,12 @@ asknostr es un bot autohospedado para Nostr. Cuando alguien lo menciona en una n
 
 ## Estado comprobado y mapa del repo
 
+### Hito: primer test público del bot
+
+- El primer test público del bot quedó registrado en Primal el 2026-12-16. La respuesta comprobable es [esta nota](https://primal.net/e/nevent1qvzqqqqqqypzpcjrpv54uku563hlexveaxsxt4t3x7vq5hyhayxevejz4h05v0muqyt8wumn8ghj7un9d3shjtnswf5k6ctv9ehx2aqqyzhtufj98h4lxpkaksfqyzd5g3zq0njn6j6skglj6ccf8cjm8t2xzvrmkvl), evento `aebe26453debf306ddb4120209b4444407ce53d4b50b23f2d63093e25b3ad461`.
+- La prueba verificó que el bot entendiera el padre directo frente a una raíz con información anterior contradictoria e incorporara una nota citada: contestó 1988, distinguió el dato previo de 1974 y mencionó la fuente del hilo. Se generó con OpenCode `opencode/big-pickle` y se publicó como respuesta NIP-10.
+- El usuario confirmó que este enlace de Primal muestra el hito. La evidencia técnica adicional de contexto, firma, tags y publicación está en la validación del hilo multinivel más abajo.
+
 | Área | Evidencia y punto de entrada |
 | --- | --- |
 | Base local | Última repetición: `bun test` 12 pasan/66 aserciones y `tsc --noEmit` pasa. El árbol aún tiene archivos sin seguimiento y `main` sin commits. |
