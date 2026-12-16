@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS launchd service template for running asknostr 24/7 in background:
+    cp deploy/com.minimo.asknostr.plist.example ~/Library/LaunchAgents/com.minimo.asknostr.plist
+    launchctl load -w ~/Library/LaunchAgents/com.minimo.asknostr.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.minimo.asknostr</string>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/minimo/Development/minimo/asknostr</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/minimo/.bun/bin/bun</string>
+    <string>run</string>
+    <string>src/index.ts</string>
+    <string>start</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/Users/minimo/.opencode/bin:/Users/minimo/.local/bin:/Users/minimo/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>/Users/minimo/Development/minimo/asknostr/data/asknostr.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Users/minimo/Development/minimo/asknostr/data/asknostr.err.log</string>
+</dict>
+</plist>

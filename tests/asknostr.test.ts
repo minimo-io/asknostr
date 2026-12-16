@@ -1,0 +1,995 @@
+import { describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Database } from "bun:sqlite";
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getPublicKey,
+  nip04,
+  nip17,
+  nip19,
+  nip57,
+  verifyEvent,
+  type Event,
+  type Filter,
+} from "nostr-tools";
+import { loadConfig, normalizePubkey, parseSecretKey } from "../src/config.ts";
+import { AgentRouter, sanitizeReplyForNostr } from "../src/llm/index.ts";
+import { buildAgentProcessEnv } from "../src/llm/process-env.ts";
+import { DatabaseInstanceLock } from "../src/instance-lock.ts";
+import {
+  OpencodeProvider,
+  buildOpencodeIsolatedConfig,
+  parseOpencodeJsonOutput,
+} from "../src/llm/opencode.ts";
+import type { AgentProvider } from "../src/llm/types.ts";
+import {
+  buildSignedReply,
+  evaluateMention,
+  extractInlineMentionedPubkeys,
+  extractQuotedEventPointers,
+} from "../src/nostr/mention.ts";
+import {
+  ThreadResolver,
+  buildNip17RelayListEvent,
+  parseNip65InboxRelays,
+  parseNip65RelaySet,
+  parseNip17RelayList,
+  resolveBotRelaySet,
+} from "../src/nostr/thread.ts";
+import { buildThreadContextPrompt } from "../src/prompt.ts";
+import { BotStore, createStartupBackup } from "../src/store.ts";
+import {
+  BOT_COMMANDS,
+  formatCommandHelp,
+  formatUserStats,
+  parsePrivateBotCommand,
+  parsePublicBotCommand,
+} from "../src/nostr/commands.ts";
+import {
+  discoverZapReceiptPubkey,
+  formatZapTransparency,
+  validateZapReceipt,
+} from "../src/nostr/zaps.ts";
+
+describe("command parsing and user-scoped stats", () => {
+  const bot = makeKeypair();
+  const alice = makeKeypair();
+  const bob = makeKeypair();
+
+  test("recognizes public commands only after an explicit bot mention", () => {
+    expect(parsePublicBotCommand(`nostr:${bot.npub} /stats`, bot.pk)).toEqual({
+      kind: "stats",
+    });
+    expect(parsePublicBotCommand(`nostr:${bot.npub} /help`, bot.pk)).toEqual({
+      kind: "help",
+    });
+    expect(parsePublicBotCommand(`nostr:${bot.npub} /transparency`, bot.pk)).toEqual({
+      kind: "transparency",
+    });
+    expect(parsePublicBotCommand("@asknostr /stats", bot.pk, ["asknostr"])).toEqual({
+      kind: "stats",
+    });
+    expect(parsePublicBotCommand("/stats", bot.pk)).toBeUndefined();
+    expect(parsePublicBotCommand(`nostr:${bot.npub} hello /stats`, bot.pk)).toBeUndefined();
+    expect(parsePrivateBotCommand("/STATS")).toEqual({ kind: "stats" });
+    expect(parsePrivateBotCommand("/help")).toEqual({ kind: "help" });
+    expect(parsePrivateBotCommand("/transparency")).toEqual({ kind: "transparency" });
+    expect(parsePrivateBotCommand("/balance")).toEqual({ kind: "balance" });
+    expect(parsePrivateBotCommand("/models")).toEqual({ kind: "models" });
+    expect(parsePrivateBotCommand("/config/model 2")).toEqual({ kind: "config_model", index: 2 });
+  });
+
+  test("builds help dynamically from the implemented command catalog", () => {
+    const help = formatCommandHelp();
+    for (const command of BOT_COMMANDS) {
+      expect(help).toContain(`/${command.name}`);
+      expect(help).toContain(command.description);
+      expect(help).toContain(command.publicUsage);
+      expect(help).toContain(command.privateUsage);
+    }
+    expect(BOT_COMMANDS.map((command) => command.name)).toEqual([
+      "help",
+      "stats",
+      "transparency",
+      "models",
+      "config",
+      "balance",
+    ]);
+    expect(formatCommandHelp()).toContain("/transparency");
+  });
+
+  test("formats Zap totals as NIP-57 receipts, not wallet balance", () => {
+    const formatted = formatZapTransparency(
+      { receiptCount: 2, totalMsats: 21_500, latestReceiptAt: 1_700_000_000 },
+      "a".repeat(64),
+    );
+    expect(formatted).toContain("21,5 sats");
+    expect(formatted).toContain("2");
+    expect(formatted).toContain("no es el saldo de la wallet");
+    expect(
+      formatZapTransparency(
+        { receiptCount: 0, totalMsats: 0, latestReceiptAt: null },
+        null,
+      ),
+    ).toContain("no significa que se hayan recibido 0 sats");
+  });
+
+  test("discovers the trusted NIP-57 signer from the bot's signed profile and LNURL metadata", async () => {
+    const profile = finalizeEvent(
+      {
+        kind: 0,
+        created_at: 1_700_000_000,
+        tags: [],
+        content: JSON.stringify({ lud16: "asknostr@example.org" }),
+      },
+      bot.sk,
+    );
+    const trustedProvider = "b".repeat(64);
+    const fetcher = async (input: string | URL) => {
+      expect(String(input)).toBe("https://example.org/.well-known/lnurlp/asknostr");
+      return Response.json({ allowsNostr: true, nostrPubkey: trustedProvider });
+    };
+    expect(await discoverZapReceiptPubkey(profile, bot.pk, fetcher)).toBe(trustedProvider);
+    expect(await discoverZapReceiptPubkey(profile, alice.pk, fetcher)).toBeNull();
+
+    const untrustedProfile = finalizeEvent(
+      {
+        kind: 0,
+        created_at: 1_700_000_001,
+        tags: [],
+        content: JSON.stringify({ lud16: "attacker@127.0.0.1" }),
+      },
+      bot.sk,
+    );
+    expect(await discoverZapReceiptPubkey(untrustedProfile, bot.pk, fetcher)).toBeNull();
+  });
+
+  test("validates NIP-57 Zap receipts against provider, recipient, request signature and invoice amount", () => {
+    const provider = makeKeypair();
+    const payer = makeKeypair();
+    const request = finalizeEvent(
+      {
+        kind: 9734,
+        created_at: 1_700_000_010,
+        content: "",
+        tags: [
+          ["p", bot.pk],
+          ["amount", "21000"],
+          ["relays", "wss://relay.example"],
+        ],
+      },
+      payer.sk,
+    );
+    const bolt11 = `lnbc210n1${"a".repeat(70)}`;
+    const receipt = finalizeEvent(
+      {
+        kind: 9735,
+        created_at: 1_700_000_020,
+        content: "",
+        tags: [
+          ["p", bot.pk],
+          ["P", payer.pk],
+          ["bolt11", bolt11],
+          ["description", JSON.stringify(request)],
+        ],
+      },
+      provider.sk,
+    );
+    expect(validateZapReceipt(receipt, bot.pk, provider.pk)).toEqual({
+      eventId: receipt.id,
+      recipientPubkey: bot.pk,
+      senderPubkey: payer.pk,
+      receiptPubkey: provider.pk,
+      amountMsats: 21_000,
+      createdAt: receipt.created_at,
+    });
+    expect(validateZapReceipt(receipt, alice.pk, provider.pk)).toBeNull();
+    expect(validateZapReceipt(receipt, bot.pk, alice.pk)).toBeNull();
+
+    const wrongAmountRequest = finalizeEvent(
+      {
+        kind: 9734,
+        created_at: 1_700_000_010,
+        content: "",
+        tags: [
+          ["p", bot.pk],
+          ["amount", "22000"],
+          ["relays", "wss://relay.example"],
+        ],
+      },
+      payer.sk,
+    );
+    const wrongAmountReceipt = finalizeEvent(
+      {
+        kind: 9735,
+        created_at: 1_700_000_020,
+        content: "",
+        tags: [
+          ["p", bot.pk],
+          ["P", payer.pk],
+          ["bolt11", bolt11],
+          ["description", JSON.stringify(wrongAmountRequest)],
+        ],
+      },
+      provider.sk,
+    );
+    expect(validateZapReceipt(wrongAmountReceipt, bot.pk, provider.pk)).toBeNull();
+    expect(nip57.getSatoshisAmountFromBolt11(bolt11)).toBe(21);
+  });
+
+  test("wraps NIP-17 commands to recipient and sender archive", () => {
+    const wraps = nip17.wrapManyEvents(
+      alice.sk,
+      [{ publicKey: bot.pk, relayUrl: "wss://private.example" }],
+      "/stats",
+    );
+    expect(wraps).toHaveLength(2);
+
+    const botWrap = wraps.find((wrap) =>
+      wrap.tags.some((tag) => tag[0] === "p" && tag[1] === bot.pk),
+    );
+    expect(botWrap).toBeDefined();
+    const rumor = nip17.unwrapEvent(botWrap!, bot.sk);
+    expect(rumor.kind).toBe(14);
+    expect(rumor.pubkey).toBe(alice.pk);
+    expect(rumor.content).toBe("/stats");
+  });
+
+  test("encrypts and decrypts a legacy NIP-04 command for compatibility", () => {
+    const encrypted = nip04.encrypt(alice.sk, bot.pk, "/stats");
+    expect(nip04.decrypt(bot.sk, alice.pk, encrypted)).toBe("/stats");
+  });
+
+  test("reports request totals only for the requesting pubkey", () => {
+    const store = new BotStore(":memory:");
+    try {
+      store.tryClaimEvent("a1", alice.pk, "a1", 100);
+      store.markReplied("a1", "reply-a1", { nowSec: 101 });
+      store.tryClaimEvent("a2", alice.pk, "a2", 102);
+      store.markSkipped("a2", "rate_limited");
+      store.tryClaimEvent("b1", bob.pk, "b1", 103);
+      store.markFailed("b1", "failed");
+
+      expect(store.getUserRequestStats(alice.pk)).toEqual({
+        replied: 1,
+        skipped: 1,
+        failed: 0,
+      });
+      expect(store.getUserRequestStats(bob.pk)).toEqual({
+        replied: 0,
+        skipped: 0,
+        failed: 1,
+      });
+      expect(formatUserStats(store.getUserRequestStats(alice.pk))).toContain("Respuestas: 1");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("parses NIP-17 relay lists, not NIP-65 relay tags", () => {
+    const event = finalizeEvent(
+      {
+        kind: 10050,
+        created_at: 1_700_000_000,
+        tags: [
+          ["relay", "wss://inbox.example"],
+          ["r", "wss://not-inbox.example", "read"],
+        ],
+        content: "",
+      },
+      bot.sk,
+    );
+    expect(parseNip17RelayList(event)).toEqual(["wss://inbox.example"]);
+    expect(parseNip17RelayList({ ...event, kind: 10002 })).toEqual([]);
+  });
+
+  test("builds a signed NIP-17 inbox list from configured relays", () => {
+    const relayList = buildNip17RelayListEvent(bot.sk, [
+      "wss://one.example/",
+      "wss://two.example",
+      "wss://three.example",
+      "wss://four.example",
+    ]);
+    expect(relayList.kind).toBe(10050);
+    expect(relayList.pubkey).toBe(bot.pk);
+    expect(verifyEvent(relayList)).toBe(true);
+    expect(parseNip17RelayList(relayList)).toEqual([
+      "wss://one.example",
+      "wss://two.example",
+      "wss://three.example",
+    ]);
+  });
+});
+
+function makeKeypair() {
+  const sk = generateSecretKey();
+  const pk = getPublicKey(sk);
+  return {
+    sk,
+    pk,
+    nsec: nip19.nsecEncode(sk),
+    npub: nip19.npubEncode(pk),
+  };
+}
+
+describe("env configuration & key parsing", () => {
+  test("uses one configured data directory for the SQLite database", () => {
+    const cfg = loadConfig(
+      { ASKNOSTR_DATA_DIR: "./test-data", DB_PATH: "./legacy/custom.sqlite" },
+      { requireNostrKey: false },
+    );
+    expect(resolve(cfg.dbPath)).toBe(resolve("./test-data/asknostr.db"));
+  });
+
+  test("never passes the Nostr signing key into an agent child process", () => {
+    const childEnv = buildAgentProcessEnv({
+      NOSTR_SECRET_KEY: "must-not-leak",
+      OPENCODE_API_KEY: "provider-auth",
+      PATH: "/usr/bin",
+    });
+    expect(childEnv.NOSTR_SECRET_KEY).toBeUndefined();
+    expect(childEnv.OPENCODE_API_KEY).toBe("provider-auth");
+    expect(childEnv.PATH).toBe("/usr/bin");
+  });
+
+  test("configures Nostr identity, agent provider, model, and prompt via env vars", () => {
+    const bot = makeKeypair();
+    expect(getPublicKey(parseSecretKey(bot.nsec))).toBe(bot.pk);
+
+    const cfg = loadConfig({
+      NOSTR_SECRET_KEY: bot.nsec,
+      AGENT_PROVIDER: "opencode",
+      AGENT_MODEL: "opencode/big-pickle",
+      AGENT_FALLBACK_PROVIDER: "ollama",
+      AGENT_FALLBACK_MODEL: "qwen3.5:4b",
+      BOT_ALIASES: "@asknostr",
+    });
+
+    expect(cfg.nostr.pubkey).toBe(bot.pk);
+    expect(cfg.nostr.npub).toBe(bot.npub);
+    expect(cfg.nostr.aliases).toEqual(["asknostr"]);
+    expect("profile" in cfg.nostr).toBe(false);
+    expect(cfg.agent.provider).toBe("opencode");
+    expect(cfg.agent.model).toBe("opencode/big-pickle");
+    expect(cfg.agent.fallbackProvider).toBe("ollama");
+    expect(cfg.agent.fallbackModel).toBe("qwen3.5:4b");
+    expect(cfg.agent.systemPromptSource).toContain("prompts/system.md");
+    expect(cfg.billing.mode).toBe("free");
+  });
+
+  test("supports codex and openai providers via AGENT_PROVIDER", () => {
+    const cfgCodex = loadConfig(
+      { AGENT_PROVIDER: "codex", AGENT_MODEL: "o4-mini" },
+      { requireNostrKey: false },
+    );
+    expect(cfgCodex.agent.provider).toBe("codex");
+    expect(cfgCodex.agent.model).toBe("o4-mini");
+
+    const cfgOpenAi = loadConfig(
+      {
+        AGENT_PROVIDER: "openai",
+        AGENT_MODEL: "grok-3-mini",
+        OPENAI_BASE_URL: "https://api.x.ai/v1",
+      },
+      { requireNostrKey: false },
+    );
+    expect(cfgOpenAi.agent.provider).toBe("openai");
+    expect(cfgOpenAi.agent.model).toBe("grok-3-mini");
+    expect(cfgOpenAi.agent.openai.baseUrl).toBe("https://api.x.ai/v1");
+  });
+
+  test("fails closed instead of advertising unsupported credits billing", () => {
+    expect(() => loadConfig({ BILLING_MODE: "credits" }, { requireNostrKey: false })).toThrow(
+      "requires a positive AI_REPLY_PRICE_SATS",
+    );
+  });
+
+  test("loads only the administrator's explicit user-selectable model allowlist", () => {
+    const cfg = loadConfig({
+      AGENT_AVAILABLE_MODELS:
+        '[{"provider":"openai","model":"gpt-test","label":"Test model"}]',
+    }, { requireNostrKey: false });
+    expect(cfg.agent.availableModels).toEqual([
+      { provider: "openai", model: "gpt-test", label: "Test model" },
+    ]);
+    expect(loadConfig({}, { requireNostrKey: false }).agent.availableModels).toEqual([]);
+    expect(() => loadConfig({
+      AGENT_AVAILABLE_MODELS: '[{"provider":"openai","model":"gpt-test"},{"provider":"openai","model":"gpt-test"}]',
+    }, { requireNostrKey: false })).toThrow("duplicate model");
+  });
+
+  test("normalizes npub, nprofile, and hex pubkeys", () => {
+    const user = makeKeypair();
+    const nprofile = nip19.nprofileEncode({ pubkey: user.pk, relays: ["wss://nos.lol"] });
+    expect(normalizePubkey(user.npub)).toBe(user.pk);
+    expect(normalizePubkey(nprofile)).toBe(user.pk);
+    expect(normalizePubkey(user.pk.toUpperCase())).toBe(user.pk);
+  });
+});
+
+describe("Nostr mention evaluation & thread hijacking prevention", () => {
+  const bot = makeKeypair();
+  const alice = makeKeypair();
+  const bob = makeKeypair();
+
+  test("extracts NIP-27 nostr:npub1, nostr:nprofile1, and bare @npub1 mentions", () => {
+    const nprofile = nip19.nprofileEncode({ pubkey: bob.pk, relays: ["wss://relay.damus.io"] });
+    const text = `Hey nostr:${bot.npub} and nostr:${nprofile}, also cc @${alice.npub}!`;
+    const extracted = extractInlineMentionedPubkeys(text);
+    expect(extracted.has(bot.pk)).toBe(true);
+    expect(extracted.has(bob.pk)).toBe(true);
+    expect(extracted.has(alice.pk)).toBe(true);
+  });
+
+  test("ignores passive thread p-tags when bot is NOT mentioned or directly replied to", () => {
+    const passiveReply = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1_700_000_100,
+        tags: [
+          ["e", "a".repeat(64), "", "root"],
+          ["p", alice.pk],
+          ["p", bot.pk],
+        ],
+        content: "Totally agree with Alice here!",
+      },
+      bob.sk,
+    );
+
+    const decision = evaluateMention({
+      event: passiveReply,
+      botPubkey: bot.pk,
+      aliases: [],
+      requireExplicitMention: true,
+      allowedPubkeys: new Set(),
+      blockedPubkeys: new Set(),
+      parentAuthorPubkey: alice.pk,
+    });
+
+    expect(decision).toEqual({
+      shouldRespond: false,
+      skipReason: "passive_thread_ptag",
+    });
+  });
+
+  test("responds when user explicitly tags nostr:npub1... or replies directly to bot", () => {
+    const summon = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1_700_000_100,
+        tags: [["p", bot.pk]],
+        content: `nostr:${bot.npub} de que trata este mensaje arriba, es verdad?`,
+      },
+      alice.sk,
+    );
+
+    expect(
+      evaluateMention({
+        event: summon,
+        botPubkey: bot.pk,
+        aliases: [],
+        requireExplicitMention: true,
+        allowedPubkeys: new Set(),
+        blockedPubkeys: new Set(),
+      }),
+    ).toEqual({ shouldRespond: true, triggerReason: "inline_mention" });
+
+    const followUp = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1_700_000_200,
+        tags: [
+          ["e", "a".repeat(64), "", "root"],
+          ["e", "b".repeat(64), "", "reply"],
+          ["p", bot.pk],
+        ],
+        content: "¿Podés ampliar el segundo punto?",
+      },
+      alice.sk,
+    );
+
+    expect(
+      evaluateMention({
+        event: followUp,
+        botPubkey: bot.pk,
+        aliases: [],
+        requireExplicitMention: true,
+        allowedPubkeys: new Set(),
+        blockedPubkeys: new Set(),
+        parentAuthorPubkey: bot.pk,
+      }),
+    ).toEqual({ shouldRespond: true, triggerReason: "direct_reply_to_bot" });
+  });
+});
+
+describe("NIP-10 child note, NIP-65 inbox relays & XML thread prompt", () => {
+  const bot = makeKeypair();
+  const alice = makeKeypair();
+  const bob = makeKeypair();
+  const carol = makeKeypair();
+
+  test("builds valid NIP-10 child note under user's mention", () => {
+    const rootPost = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1_700_000_000,
+        tags: [],
+        content: "La Gran Muralla China se puede ver a simple vista desde la Luna.",
+      },
+      alice.sk,
+    );
+
+    const bobSummon = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1_700_000_050,
+        tags: [
+          ["e", rootPost.id, "wss://nos.lol", "root", alice.pk],
+          ["p", alice.pk],
+          ["p", bot.pk],
+        ],
+        content: `nostr:${bot.npub} de que trata este mensaje arriba, es verdad?`,
+      },
+      bob.sk,
+    );
+
+    const childReply = buildSignedReply({
+      triggerEvent: bobSummon,
+      replyContent: "Es un mito popular: desde la Luna no es visible a simple vista.",
+      botPubkey: bot.pk,
+      secretKey: bot.sk,
+      rootEvent: rootPost,
+      defaultRelayHint: "wss://nos.lol",
+    });
+
+    expect(verifyEvent(childReply)).toBe(true);
+    expect(childReply.tags).toContainEqual(["e", rootPost.id, "wss://nos.lol", "root", alice.pk]);
+    expect(childReply.tags).toContainEqual(["e", bobSummon.id, "wss://nos.lol", "reply", bob.pk]);
+    expect(childReply.tags).toContainEqual(["p", bob.pk]);
+    expect(childReply.tags).toContainEqual(["p", alice.pk]);
+    expect(childReply.tags.some((t) => t[0] === "p" && t[1] === bot.pk)).toBe(false);
+  });
+
+  test("parses NIP-65 inbox relays excluding write-only relays", () => {
+    const nip65 = finalizeEvent(
+      {
+        kind: 10002,
+        created_at: 1_700_000_000,
+        tags: [
+          ["r", "wss://inbox.alice.example"],
+          ["r", "wss://read.alice.example/", "read"],
+          ["r", "wss://outbox-only.alice.example", "write"],
+        ],
+        content: "",
+      },
+      alice.sk,
+    );
+    expect(parseNip65InboxRelays(nip65)).toEqual([
+      "wss://inbox.alice.example",
+      "wss://read.alice.example",
+    ]);
+  });
+
+  test("uses NIP-65 read/write markers and falls back to bootstrap relays", async () => {
+    const nip65 = finalizeEvent(
+      {
+        kind: 10002,
+        created_at: 1_700_000_000,
+        tags: [
+          ["r", "wss://read.example", "read"],
+          ["r", "wss://write.example", "write"],
+          ["r", "wss://both.example"],
+          ["r", "http://invalid.example", "read"],
+        ],
+        content: "",
+      },
+      bot.sk,
+    );
+    expect(parseNip65RelaySet(nip65)).toEqual({
+      readRelays: ["wss://read.example", "wss://both.example"],
+      writeRelays: ["wss://write.example", "wss://both.example"],
+    });
+
+    const discovered = await resolveBotRelaySet(
+      {
+        async querySync() {
+          return [nip65];
+        },
+      },
+      ["wss://bootstrap.example"],
+      bot.pk,
+    );
+    expect(discovered).toEqual({
+      readRelays: ["wss://read.example", "wss://both.example"],
+      writeRelays: ["wss://write.example", "wss://both.example"],
+      readSource: "nip65",
+      writeSource: "nip65",
+    });
+
+    const fallback = await resolveBotRelaySet(
+      {
+        async querySync() {
+          return [];
+        },
+      },
+      ["wss://bootstrap.example"],
+      bot.pk,
+    );
+    expect(fallback.readRelays).toEqual(["wss://bootstrap.example"]);
+    expect(fallback.writeRelays).toEqual(["wss://bootstrap.example"]);
+    expect(fallback.readSource).toBe("env_fallback");
+    expect(fallback.writeSource).toBe("env_fallback");
+  });
+
+  test("acquires one shared database lock and releases it on stop", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asknostr-lock-test-"));
+    const path = join(dir, "asknostr.db");
+    const first = new DatabaseInstanceLock(path);
+    const second = new DatabaseInstanceLock(path);
+    try {
+      first.acquire();
+      expect(() => second.acquire()).toThrow(/Stop the local\/Docker bot/);
+      first.release();
+      second.acquire();
+      second.release();
+    } finally {
+      first.release();
+      second.release();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reconstructs multi-hop thread + quote into structured XML prompt", async () => {
+    const quotedAuthor = makeKeypair();
+    const quotedNote = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1_700_000_000,
+        tags: [],
+        content: "El café frío duplica la memoria a corto plazo según un paper de 2026.",
+      },
+      quotedAuthor.sk,
+    );
+    const quotedNevent = nip19.neventEncode({ id: quotedNote.id, relays: ["wss://nos.lol"] });
+
+    const rootNote = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1_700_000_100,
+        tags: [],
+        content: "Hilo sobre hábitos de estudio y productividad:",
+      },
+      alice.sk,
+    );
+
+    const parentClaim = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1_700_000_150,
+        tags: [
+          ["e", rootNote.id, "wss://nos.lol", "root"],
+          ["q", quotedNote.id, "wss://nos.lol"],
+        ],
+        content: `Miren este dato tremendo: nostr:${quotedNevent}`,
+      },
+      bob.sk,
+    );
+
+    const carolSummon = finalizeEvent(
+      {
+        kind: 1,
+        created_at: 1_700_000_200,
+        tags: [
+          ["e", rootNote.id, "wss://nos.lol", "root"],
+          ["e", parentClaim.id, "wss://nos.lol", "reply"],
+          ["p", bob.pk],
+          ["p", bot.pk],
+        ],
+        content: `nostr:${bot.npub} de que trata este mensaje arriba, es verdad?`,
+      },
+      carol.sk,
+    );
+
+    const aliceProfile = finalizeEvent(
+      { kind: 0, created_at: 1_700_000_000, tags: [], content: JSON.stringify({ name: "alice" }) },
+      alice.sk,
+    );
+    const bobProfile = finalizeEvent(
+      { kind: 0, created_at: 1_700_000_000, tags: [], content: JSON.stringify({ name: "bob" }) },
+      bob.sk,
+    );
+
+    const eventsById = new Map<string, Event>([
+      [quotedNote.id, quotedNote],
+      [rootNote.id, rootNote],
+      [parentClaim.id, parentClaim],
+      [carolSummon.id, carolSummon],
+    ]);
+
+    const fakePool = {
+      async get(_relays: string[], filter: Filter): Promise<Event | null> {
+        const id = filter.ids?.[0];
+        return id ? (eventsById.get(id) ?? null) : null;
+      },
+      async querySync(_relays: string[], filter: Filter): Promise<Event[]> {
+        if (filter.kinds?.includes(0)) return [aliceProfile, bobProfile];
+        return [];
+      },
+    };
+
+    expect(extractQuotedEventPointers(parentClaim).map((p) => p.id)).toEqual([quotedNote.id]);
+
+    const resolver = new ThreadResolver({
+      pool: fakePool,
+      relays: ["wss://nos.lol"],
+      maxDepth: 10,
+    });
+
+    const thread = await resolver.reconstruct(carolSummon);
+    expect(thread.rootEvent?.id).toBe(rootNote.id);
+    expect(thread.parentEvent?.id).toBe(parentClaim.id);
+    expect(thread.quotedEvents.map((q) => q.event.id)).toEqual([quotedNote.id]);
+
+    const xml = buildThreadContextPrompt(thread, bot.pk, ["asknostr"]);
+    expect(xml).toContain('<thread_root author="@alice"');
+    expect(xml).toContain('<direct_parent author="@bob"');
+    expect(xml).toContain('THIS IS THE EXACT MESSAGE ABOVE THAT THE USER REPLIED TO');
+    expect(xml).toContain('<quoted_note');
+    expect(xml).toContain('quoted_by="direct_parent"');
+    expect(xml).toContain("El café frío duplica la memoria");
+    // Bot mention stripped cleanly from <user_summon>:
+    expect(xml).toContain(">\nde que trata este mensaje arriba, es verdad?\n</user_summon>");
+  });
+});
+
+describe("SQLite users/ledger/requests store & agent safety", () => {
+  test("creates a consistent, private startup backup before migrations and fails on corruption", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asknostr-backup-test-"));
+    const dbPath = join(dir, "asknostr.db");
+    try {
+      const original = new BotStore(dbPath);
+      const user = makeKeypair();
+      original.upsertUser(user.pk, 1_000);
+      original.close();
+
+      const restarted = new BotStore(dbPath, { startupBackup: true });
+      const backupPath = restarted.startupBackup?.path;
+      expect(backupPath).toBeTruthy();
+      expect(existsSync(backupPath!)).toBe(true);
+      expect(statSync(backupPath!).mode & 0o777).toBe(0o600);
+      const backup = new Database(backupPath!, { readonly: true, create: false });
+      try {
+        expect(backup.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+        expect(backup.query("SELECT pubkey FROM users").get()).toEqual({ pubkey: user.pk });
+      } finally {
+        backup.close();
+      }
+      restarted.close();
+
+      const maintenance = new Database(dbPath);
+      try {
+        createStartupBackup(maintenance, dbPath, {
+          retentionCount: 1,
+          now: new Date("2026-01-01T00:00:00.000Z"),
+        });
+        createStartupBackup(maintenance, dbPath, {
+          retentionCount: 1,
+          now: new Date("2026-01-02T00:00:00.000Z"),
+        });
+        expect(readdirSync(join(dir, "backups")).filter((name) => name.endsWith(".sqlite"))).toHaveLength(1);
+      } finally {
+        maintenance.close();
+      }
+
+      const corruptDb = new Database(join(dir, "corrupt.db"));
+      corruptDb.close();
+      writeFileSync(join(dir, "corrupt.db"), "not a SQLite database");
+      const invalid = new Database(join(dir, "corrupt.db"));
+      expect(() => createStartupBackup(invalid, join(dir, "corrupt.db"))).toThrow(
+        "SQLite integrity check failed",
+      );
+      invalid.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("tracks users, idempotent zap top-ups, and request counters", () => {
+    const user = makeKeypair();
+    const store = new BotStore(":memory:");
+    try {
+      expect(store.tryClaimEvent("ev1", user.pk, "root1", 1000)).toBe(true);
+      expect(store.tryClaimEvent("ev1", user.pk, "root1", 1000)).toBe(false);
+
+      store.markReplied("ev1", "reply1", {
+        pubkey: user.pk,
+        provider: "opencode:cli",
+        model: "opencode/big-pickle",
+        latencyMs: 850,
+        costSats: 0,
+        nowSec: 1001,
+      });
+
+      expect(store.countBotRepliesInThread("root1")).toBe(1);
+      expect(store.getStats().totalUsers).toBe(1);
+      expect(store.getStats().repliedRequests).toBe(1);
+      expect(store.getStats().avgLatencyMs).toBe(850);
+
+      // Idempotent Zap credit ledger (ready for future credits mode)
+      expect(
+        store.creditZapTopup({
+          pubkey: user.pk,
+          sats: 1000,
+          zapReceiptId: "zap_9735_abc",
+        }),
+      ).toBe(true);
+      expect(
+        store.creditZapTopup({
+          pubkey: user.pk,
+          sats: 1000,
+          zapReceiptId: "zap_9735_abc",
+        }),
+      ).toBe(false);
+      expect(store.getUserBalanceSats(user.pk)).toBe(1000);
+      expect(store.debitForRequest(user.pk, "paid-req", 250, 1001)).toBe(true);
+      expect(store.debitForRequest(user.pk, "paid-req", 250, 1001)).toBe(false);
+      expect(store.getUserBalanceSats(user.pk)).toBe(750);
+      expect(store.refundRequest(user.pk, "paid-req", 250, 1002)).toBe(true);
+      expect(store.refundRequest(user.pk, "paid-req", 250, 1002)).toBe(false);
+      expect(store.getUserBalanceSats(user.pk)).toBe(1000);
+      store.setUserModel(user.pk, "openai", "gpt-test");
+      expect(store.getUserModel(user.pk)).toEqual({ provider: "openai", model: "gpt-test" });
+    } finally {
+      store.close();
+    }
+  });
+
+  test("stores only unique verified Zap receipts in millisats for transparency totals", () => {
+    const store = new BotStore(":memory:");
+    const payer = makeKeypair();
+    const provider = makeKeypair();
+    const receipt = {
+      eventId: "zap-receipt-1",
+      recipientPubkey: makeKeypair().pk,
+      senderPubkey: payer.pk,
+      receiptPubkey: provider.pk,
+      amountMsats: 21_500,
+      createdAt: 1_700_000_100,
+    };
+    try {
+      expect(store.recordVerifiedZapReceipt(receipt)).toBe(true);
+      expect(store.getUserBalanceSats(payer.pk)).toBe(0);
+      expect(store.recordVerifiedZapReceipt(receipt)).toBe(false);
+      expect(
+        store.recordVerifiedZapReceipt({
+          ...receipt,
+          eventId: "zap-receipt-2",
+          amountMsats: 10_000,
+          createdAt: 1_700_000_200,
+        }),
+      ).toBe(true);
+      expect(store.getZapTransparencyStats()).toEqual({
+        receiptCount: 2,
+        totalMsats: 31_500,
+        latestReceiptAt: 1_700_000_200,
+      });
+      expect(store.getLastZapReceiptTimestamp()).toBe(1_700_000_200);
+      expect(() => store.recordVerifiedZapReceipt({ ...receipt, amountMsats: 0 })).toThrow(
+        "positive safe integer",
+      );
+    } finally {
+      store.close();
+    }
+  });
+
+  test("locks down dangerous OpenCode host tools and supports router failover", async () => {
+    const iso = buildOpencodeIsolatedConfig(true) as {
+      mcp: object;
+      default_agent: string;
+      permissions: Array<{ action: string; resource: string; effect: string }>;
+      agents: {
+        plan: { permissions: Array<{ action: string; resource: string; effect: string }> };
+      };
+    };
+    expect(iso.mcp).toEqual({});
+    expect(iso.default_agent).toBe("plan");
+    expect(iso.permissions).toContainEqual({
+      action: "*",
+      resource: "*",
+      effect: "deny",
+    });
+    expect(iso.agents.plan.permissions).toContainEqual({
+      action: "*",
+      resource: "*",
+      effect: "deny",
+    });
+    expect((buildOpencodeIsolatedConfig(false) as any).permissions).toEqual(iso.permissions);
+
+    const jsonl = [
+      '{"type":"step_start","part":{"type":"step-start"}}',
+      '{"type":"text","part":{"type":"text","text":"pong"}}',
+      "not json",
+    ].join("\n");
+    expect(parseOpencodeJsonOutput(jsonl)).toBe("pong");
+
+    const provider = new OpencodeProvider({
+      model: "opencode/big-pickle",
+      allowWeb: true,
+      cfg: {
+        mode: "auto",
+        bin: "opencode",
+        apiKey: "sk-test",
+        zenBaseUrl: "https://opencode.ai/zen/v1",
+      },
+    });
+    expect(provider.resolveMode()).toBe("zen");
+
+    const serverProvider = new OpencodeProvider({
+      model: "opencode/big-pickle",
+      allowWeb: false,
+      cfg: {
+        mode: "server",
+        bin: "opencode",
+        zenBaseUrl: "https://opencode.ai/zen/v1",
+        serverUrl: "https://untrusted-server.example",
+      },
+    });
+    await expect(
+      serverProvider.generate({
+        systemPrompt: "system",
+        userPrompt: "prompt",
+        timeoutMs: 100,
+      }),
+    ).rejects.toThrow("strict plan permissions cannot be guaranteed");
+
+    const failingPrimary: AgentProvider = {
+      name: "opencode",
+      model: "opencode/big-pickle",
+      async generate() {
+        throw new Error("upstream timeout");
+      },
+      async healthCheck() {
+        return { ok: false, provider: "opencode", detail: "down" };
+      },
+    };
+
+    const workingFallback: AgentProvider = {
+      name: "ollama",
+      model: "qwen3.5:4b",
+      async generate() {
+        return {
+          text: sanitizeReplyForNostr("<think>reasoning</think>Respuesta verificada.", 500),
+          provider: "ollama",
+          model: "qwen3.5:4b",
+          latencyMs: 35,
+        };
+      },
+      async healthCheck() {
+        return { ok: true, provider: "ollama", detail: "ready" };
+      },
+    };
+
+    const cfg = loadConfig(
+      { AGENT_PROVIDER: "opencode", AGENT_FALLBACK_PROVIDER: "ollama" },
+      { requireNostrKey: false },
+    );
+    const router = new AgentRouter(cfg.agent, {
+      primary: failingPrimary,
+      fallback: workingFallback,
+    });
+
+    const res = await router.answer("<user_summon>hola</user_summon>");
+    expect(res.provider).toBe("ollama");
+    expect(res.text).toBe("Respuesta verificada.");
+  });
+});

@@ -1,0 +1,28 @@
+{
+  "name": "asknostr",
+  "version": "1.0.0",
+  "description": "Self-hosted Grok-style Nostr AI responder powered by OpenCode and Ollama",
+  "type": "module",
+  "bin": {
+    "asknostr": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "bun run src/index.ts start",
+    "dev": "bun --watch run src/index.ts start",
+    "keygen": "bun run src/index.ts keygen",
+    "doctor": "bun run src/index.ts doctor",
+    "stats": "bun run src/index.ts stats",
+    "ask": "bun run src/index.ts ask",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build:binary": "mkdir -p dist && bun build src/index.ts --compile --outfile dist/asknostr"
+  },
+  "dependencies": {
+    "@opencode-ai/sdk": "^1.19.6",
+    "nostr-tools": "^2.26.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

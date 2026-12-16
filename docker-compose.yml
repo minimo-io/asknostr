@@ -1,0 +1,39 @@
+services:
+  asknostr:
+    build: .
+    container_name: asknostr
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    env_file:
+      - .env
+    environment:
+      ASKNOSTR_DATA_DIR: /app/data
+      DB_PATH: /app/data/asknostr.db
+      # OpenCode's runtime data/logs go to the writable tmpfs, not the read-only image root.
+      XDG_CONFIG_HOME: /tmp/opencode/config
+      XDG_DATA_HOME: /tmp/opencode/data
+      XDG_CACHE_HOME: /tmp/opencode/cache
+    volumes:
+      # Share the same host data directory used by a local `bun run start`.
+      - ${ASKNOSTR_DATA_DIR:-./data}:/app/data
+
+  # Optional self-contained Ollama service: `docker compose --profile ollama up -d`
+  ollama:
+    image: ollama/ollama:latest
+    container_name: asknostr-ollama
+    profiles: ["ollama"]
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+volumes:
+  ollama_data:
