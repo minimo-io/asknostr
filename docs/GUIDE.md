@@ -21,7 +21,7 @@ Public commands require an explicit mention of asknostr. In a DM, send the comma
 
 The bot's `/help` response is the canonical command list. It is intentionally compact; this file is a local reference.
 If a command is unknown, the bot explains that and follows with the same formatted command list as `/help` (public commands in a public note, all commands in a DM).
-The help footer shows the configured price for each AI answer when credits are enabled, or says AI answers are currently free. Commands themselves are free.
+The first lines of help show the configured price for each AI answer when credits are enabled, or say AI answers are currently free. Commands themselves are free.
 
 `FREE_ACCESS_PUBKEYS` is a comma-separated list of `npub` or hex pubkeys that receive free AI answers when credits billing is enabled. `/status` reports `Balance: Free account` for those users; other users see their available credits in sats.
 

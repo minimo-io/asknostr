@@ -17,7 +17,7 @@ Design, implementation details, and test evidence for the first public bot tests
 - Local and Docker executions use `ASKNOSTR_DATA_DIR` for the same database. Docker bind-mounts the directory at `/app/data`; an instance lock prevents two asknostr processes from sharing a database.
 - NIP-65 `kind:10002` relays are discovered at startup, with `NOSTR_RELAYS` as bootstrap and fallback.
 - NIP-17 (`kind:1059`) and legacy NIP-04 (`kind:4`) DMs are supported. Replies use the incoming protocol; the bot publishes its NIP-17 relay list (`kind:10050`) if needed.
-- `/help` is generated from the same command catalog as the parser. Public help omits DM-only commands. Its footer reads the active billing configuration and shows the per-answer AI price, or says answers are free; commands are always free.
+- `/help` is generated from the same command catalog as the parser. Public help omits DM-only commands. Its first line reads the active billing configuration and shows the per-answer AI price, or says answers are free; commands are always free.
 - `/transparency` reports recorded NIP-57 Zap receipts. Its help description is “Shows the balance for the project. Zap to keep it online.” Receipts are provider-signed statements, not independent cryptographic proof of payment; relay history may be incomplete.
 - `/models` only lists the administrator-configured `AGENT_AVAILABLE_MODELS` allowlist. `/config` and `/config/model N` store a per-pubkey `provider/model` preference in SQLite and revalidate it on every use. A removed model falls back to the global model.
 - Verified NIP-57 receipts with whole-sat amounts are credited idempotently to the payer. Fractional-sat receipts remain recorded for transparency but are not rounded into credits.
@@ -25,7 +25,7 @@ Design, implementation details, and test evidence for the first public bot tests
 - Docker uses the same `.env` provider/model/fallback settings as local execution. The image includes OpenCode CLI 2.5.1; its XDG runtime paths use the writable `/tmp` tmpfs while the container root remains read-only.
 - Docker currently starts with OpenCode `opencode/big-pickle`. The `.env` also configures Ollama as a fallback; it is unreachable from the container, so logs contain a fallback health warning. The primary provider is OpenCode.
 - Documentation (`README.md`, `AGENT.md`, `prompts/system.md`, and all files under `docs/`) is in English. `AGENT.md` requires future project documentation to remain in English.
-- Latest verification after adding configured pricing to help: `bun test` (31 tests, 170 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted in credits mode; in-container help displays the configured per-answer price. No real Zap was sent.
+- Latest verification after moving configured pricing to the first line of help: `bun test` (31 tests, 174 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted and in-container help was verified to start with the configured price. No real Zap was sent.
 
 ## V1 — Production readiness
 
@@ -76,4 +76,4 @@ Regardless of the language used in the agent conversation, all project deliverab
 
 ## Handoff
 
-Unknown-command responses include the formatted, visibility-filtered help list. `/help` and unknown-command help display the active AI answer cost from runtime billing config; commands remain free. `/status` is the only user command for request totals and account balance, which appears first, separated from the stats by a blank line. Package version is 1.0.1. Docker is temporarily in credits mode for the requested zero-balance/Zap tests; the account must not be in `FREE_ACCESS_PUBKEYS`. No real Zap has been sent; validating actual payment receipts remains pending.
+Unknown-command responses include the formatted, visibility-filtered help list. `/help` and unknown-command help put the active AI answer cost from runtime billing config first; commands remain free. `/status` is the only user command for request totals and account balance, which appears first, separated from the stats by a blank line. Package version is 1.0.3. Docker is temporarily in credits mode for the requested zero-balance/Zap tests; the account must not be in `FREE_ACCESS_PUBKEYS`. No real Zap has been sent; validating actual payment receipts remains pending.

@@ -107,12 +107,17 @@ describe("command parsing and user-scoped stats", () => {
     ]);
     expect(formatCommandHelp(true, pricing)).toContain("/transparency");
     expect(help).toContain("Each AI answer costs 12 sats. Commands are free.");
+    expect(help.startsWith("Each AI answer costs 12 sats. Commands are free.\n\nAvailable commands:")).toBe(
+      true,
+    );
     expect(formatCommandHelp(true, { mode: "credits", answerPriceSats: 37 })).toContain(
       "Each AI answer costs 37 sats. Commands are free.",
     );
-    expect(formatCommandHelp(true, { mode: "free" })).toContain(
-      "AI answers are currently free. Commands are free.",
-    );
+    const freeHelp = formatCommandHelp(true, { mode: "free" });
+    expect(freeHelp).toContain("AI answers are currently free. Commands are free.");
+    expect(
+      freeHelp.startsWith("AI answers are currently free. Commands are free.\n\nAvailable commands:"),
+    ).toBe(true);
     expect(help).toContain("Available commands:");
     expect(help).not.toContain("Public:");
     expect(help).not.toContain("Private:");
@@ -121,6 +126,9 @@ describe("command parsing and user-scoped stats", () => {
     const publicHelp = formatCommandHelp(false, pricing);
     expect(publicHelp).not.toContain("/models");
     expect(publicHelp).toContain("Each AI answer costs 12 sats. Commands are free.");
+    expect(publicHelp.startsWith("Each AI answer costs 12 sats. Commands are free.\n\n")).toBe(
+      true,
+    );
     expect(publicHelp.split("\n")).toHaveLength(6);
   });
 
@@ -131,6 +139,9 @@ describe("command parsing and user-scoped stats", () => {
     );
     const publicResponse = formatUnknownCommand("bogus", false, pricing);
     expect(publicResponse).toBe(`Unknown command /bogus.\n${formatCommandHelp(false, pricing)}`);
+    expect(publicResponse).toContain(
+      "Unknown command /bogus.\nEach AI answer costs 12 sats. Commands are free.\n\nAvailable commands:",
+    );
     expect(publicResponse).toContain("/status — Shows your request totals and balance or free-account status.");
     expect(publicResponse).not.toContain("/models");
   });

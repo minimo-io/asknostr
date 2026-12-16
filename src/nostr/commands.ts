@@ -152,10 +152,10 @@ export function formatCommandHelp(privateMessage: boolean, pricing: HelpPricing)
       ? `Each AI answer costs ${pricing.answerPriceSats} sats. Commands are free.`
       : "AI answers are currently free. Commands are free.";
   return [
+    pricingNotice,
+    "",
     "Available commands:",
     ...commands.map((command) => `/${command.name} — ${command.description}`),
-    "",
-    pricingNotice,
   ].join("\n");
 }
 
