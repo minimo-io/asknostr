@@ -35,6 +35,7 @@ export interface AppConfig {
   billing: {
     mode: BillingMode;
     answerPriceSats?: number;
+    freeAccessPubkeys: Set<string>;
   };
   dbPath: string;
   agent: {
@@ -285,6 +286,7 @@ export function loadConfig(
     ? join(resolve(configuredDataDir), "asknostr.db")
     : env.DB_PATH?.trim() || "./data/asknostr.db";
   const aliases = parseList(env.BOT_ALIASES).map((a) => a.replace(/^@/, "").toLowerCase());
+  const freeAccessPubkeys = new Set(parseList(env.FREE_ACCESS_PUBKEYS).map(normalizePubkey));
 
   const allowedPubkeys = new Set(parseList(env.ALLOWED_PUBKEYS).map(normalizePubkey));
   const blockedPubkeys = new Set(parseList(env.BLOCKED_PUBKEYS).map(normalizePubkey));
@@ -363,6 +365,7 @@ export function loadConfig(
     billing: {
       mode: rawBilling,
       answerPriceSats,
+      freeAccessPubkeys,
     },
     dbPath,
     agent: {

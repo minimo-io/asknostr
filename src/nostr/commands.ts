@@ -3,7 +3,7 @@ import type { AvailableModel } from "../config.ts";
 
 export type ParsedBotCommand =
   | { kind: "help" }
-  | { kind: "stats" }
+  | { kind: "status" }
   | { kind: "transparency" }
   | { kind: "models" }
   | { kind: "config" }
@@ -18,14 +18,14 @@ export const BOT_COMMANDS = [
     description: "Shows this command list.",
   },
   {
-    kind: "stats",
-    name: "stats",
-    description: "Shows your answered, skipped, and failed requests.",
+    kind: "status",
+    name: "status",
+    description: "Shows your request totals and account balance.",
   },
   {
     kind: "transparency",
     name: "transparency",
-    description: "Shows recorded Nostr Zaps; not wallet balance.",
+    description: "Shows the balance for the project. Zap to keep it online.",
   },
   {
     kind: "models",
@@ -135,12 +135,13 @@ export interface UserRequestStats {
   failed: number;
 }
 
-export function formatUserStats(stats: UserRequestStats): string {
+export function formatUserStats(stats: UserRequestStats, balance: string): string {
   return [
     "Your asknostr stats:",
     `• Answered: ${stats.replied}`,
     `• Skipped: ${stats.skipped}`,
     `• Failed: ${stats.failed}`,
+    `Balance: ${balance}`,
   ].join("\n");
 }
 

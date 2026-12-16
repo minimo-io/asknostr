@@ -67,8 +67,8 @@ describe("command parsing and user-scoped stats", () => {
   const bob = makeKeypair();
 
   test("recognizes public commands only after an explicit bot mention", () => {
-    expect(parsePublicBotCommand(`nostr:${bot.npub} /stats`, bot.pk)).toEqual({
-      kind: "stats",
+    expect(parsePublicBotCommand(`nostr:${bot.npub} /status`, bot.pk)).toEqual({
+      kind: "status",
     });
     expect(parsePublicBotCommand(`nostr:${bot.npub} /help`, bot.pk)).toEqual({
       kind: "help",
@@ -76,12 +76,12 @@ describe("command parsing and user-scoped stats", () => {
     expect(parsePublicBotCommand(`nostr:${bot.npub} /transparency`, bot.pk)).toEqual({
       kind: "transparency",
     });
-    expect(parsePublicBotCommand("@asknostr /stats", bot.pk, ["asknostr"])).toEqual({
-      kind: "stats",
+    expect(parsePublicBotCommand("@asknostr /status", bot.pk, ["asknostr"])).toEqual({
+      kind: "status",
     });
-    expect(parsePublicBotCommand("/stats", bot.pk)).toBeUndefined();
-    expect(parsePublicBotCommand(`nostr:${bot.npub} hello /stats`, bot.pk)).toBeUndefined();
-    expect(parsePrivateBotCommand("/STATS")).toEqual({ kind: "stats" });
+    expect(parsePublicBotCommand("/status", bot.pk)).toBeUndefined();
+    expect(parsePublicBotCommand(`nostr:${bot.npub} hello /status`, bot.pk)).toBeUndefined();
+    expect(parsePrivateBotCommand("/STATUS")).toEqual({ kind: "status" });
     expect(parsePrivateBotCommand("/help")).toEqual({ kind: "help" });
     expect(parsePrivateBotCommand("/transparency")).toEqual({ kind: "transparency" });
     expect(parsePrivateBotCommand("/balance")).toEqual({ kind: "balance" });
@@ -97,7 +97,7 @@ describe("command parsing and user-scoped stats", () => {
     }
     expect(BOT_COMMANDS.map((command) => command.name)).toEqual([
       "help",
-      "stats",
+      "status",
       "transparency",
       "models",
       "config",
@@ -238,7 +238,7 @@ describe("command parsing and user-scoped stats", () => {
     const wraps = nip17.wrapManyEvents(
       alice.sk,
       [{ publicKey: bot.pk, relayUrl: "wss://private.example" }],
-      "/stats",
+      "/status",
     );
     expect(wraps).toHaveLength(2);
 
@@ -249,12 +249,12 @@ describe("command parsing and user-scoped stats", () => {
     const rumor = nip17.unwrapEvent(botWrap!, bot.sk);
     expect(rumor.kind).toBe(14);
     expect(rumor.pubkey).toBe(alice.pk);
-    expect(rumor.content).toBe("/stats");
+    expect(rumor.content).toBe("/status");
   });
 
   test("encrypts and decrypts a legacy NIP-04 command for compatibility", () => {
-    const encrypted = nip04.encrypt(alice.sk, bot.pk, "/stats");
-    expect(nip04.decrypt(bot.sk, alice.pk, encrypted)).toBe("/stats");
+    const encrypted = nip04.encrypt(alice.sk, bot.pk, "/status");
+    expect(nip04.decrypt(bot.sk, alice.pk, encrypted)).toBe("/status");
   });
 
   test("reports request totals only for the requesting pubkey", () => {
@@ -277,7 +277,12 @@ describe("command parsing and user-scoped stats", () => {
         skipped: 0,
         failed: 1,
       });
-      expect(formatUserStats(store.getUserRequestStats(alice.pk))).toContain("Answered: 1");
+      const formatted = formatUserStats(store.getUserRequestStats(alice.pk), "42 sats");
+      expect(formatted).toContain("Answered: 1");
+      expect(formatted).toContain("Balance: 42 sats");
+      expect(formatUserStats(store.getUserRequestStats(alice.pk), "Free account")).toContain(
+        "Balance: Free account",
+      );
     } finally {
       store.close();
     }
@@ -421,6 +426,16 @@ describe("env configuration & key parsing", () => {
     expect(normalizePubkey(user.npub)).toBe(user.pk);
     expect(normalizePubkey(nprofile)).toBe(user.pk);
     expect(normalizePubkey(user.pk.toUpperCase())).toBe(user.pk);
+  });
+
+  test("loads comma-separated free-access pubkeys in canonical hex form", () => {
+    const user = makeKeypair();
+    const cfg = loadConfig(
+      { FREE_ACCESS_PUBKEYS: ` ${user.npub}, ${user.pk.toUpperCase()} ` },
+      { requireNostrKey: false },
+    );
+    expect(cfg.billing.freeAccessPubkeys).toEqual(new Set([user.pk]));
+    expect(loadConfig({}, { requireNostrKey: false }).billing.freeAccessPubkeys.size).toBe(0);
   });
 });
 

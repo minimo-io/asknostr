@@ -13,8 +13,8 @@ Public commands require an explicit mention of asknostr. In a DM, send the comma
 | Command | Description | Public note | Private message |
 | --- | --- | --- | --- |
 | `/help` | Lists available commands. | Mention asknostr and write `/help` | `/help` |
-| `/stats` | Shows your answered, skipped, and failed requests. | `@asknostr /stats` or `nostr:<asknostr mention> /stats` | `/stats` |
-| `/transparency` | Shows recorded NIP-57 Zap receipts; this is not wallet balance. | Mention asknostr and write `/transparency` | `/transparency` |
+| `/status` | Shows your answered, skipped, and failed requests, plus your balance or free-account status. | `@asknostr /status` or `nostr:<asknostr mention> /status` | `/status` |
+| `/transparency` | Shows the balance for the project. Zap to keep it online. | Mention asknostr and write `/transparency` | `/transparency` |
 | `/models` | Lists models explicitly enabled by the administrator. | Not available | `/models` |
 | `/config` | Shows your selected model. | Not available | `/config` |
 | `/config/model N` | Selects model number N from `/models`. | Not available | `/config/model 2` |
@@ -22,8 +22,10 @@ Public commands require an explicit mention of asknostr. In a DM, send the comma
 
 The bot's `/help` response is the canonical command list. It is intentionally compact; this file is a local reference.
 
-The `/transparency` total includes NIP-57 receipts signed by the provider key announced in the bot profile's LNURL metadata, after signature and amount validation. It is not the wallet's remaining balance. Receipts are provider-signed statements, and relays may not retain the complete history.
+`FREE_ACCESS_PUBKEYS` is a comma-separated list of `npub` or hex pubkeys that receive free AI answers when credits billing is enabled. `/status` reports `Balance: Free account` for those users; other users see their available credits in sats.
+
+The `/transparency` command reports recorded NIP-57 Zap receipts signed by the provider key announced in the bot profile's LNURL metadata, after signature and amount validation. Receipts are provider-signed statements, and relays may not retain the complete history.
 
 Public results appear in the thread, and asknostr attempts to send a private completion receipt. For DMs, the private response is the result. asknostr automatically publishes its NIP-17 relay list (`kind:10050`) if one does not exist. Legacy NIP-04 replies are sent through the same protocol.
 
-Selectable models are limited to the administrator's `AGENT_AVAILABLE_MODELS` allowlist. A user's `provider/model` preference is stored per pubkey and revalidated against that list for each request. In `credits` mode, each AI answer costs the explicitly configured `AI_REPLY_PRICE_SATS`; credits are added only once for verified NIP-57 receipts with whole-sat amounts. Fractional-sat receipts are counted for transparency but are not rounded into credits. A NIP-57 receipt is a signed provider statement, not independent proof of payment.
+Selectable models are limited to the administrator's `AGENT_AVAILABLE_MODELS` allowlist. A user's `provider/model` preference is stored per pubkey and revalidated against that list for each request. In `credits` mode, each AI answer costs the explicitly configured `AI_REPLY_PRICE_SATS`; allowlisted free accounts are not charged. Credits are added only once for verified NIP-57 receipts with whole-sat amounts. Fractional-sat receipts are counted for transparency but are not rounded into credits. A NIP-57 receipt is a signed provider statement, not independent proof of payment.

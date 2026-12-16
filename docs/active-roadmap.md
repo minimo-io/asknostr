@@ -18,14 +18,14 @@ Design, implementation details, and test evidence for the first public bot tests
 - NIP-65 `kind:10002` relays are discovered at startup, with `NOSTR_RELAYS` as bootstrap and fallback.
 - NIP-17 (`kind:1059`) and legacy NIP-04 (`kind:4`) DMs are supported. Replies use the incoming protocol; the bot publishes its NIP-17 relay list (`kind:10050`) if needed.
 - `/help` is generated from the same command catalog as the parser. Public help omits DM-only commands. Help and all fixed command responses are in English; help renders one short line per command, with tests for compact output and public-command filtering.
-- `/transparency` counts verified, recorded NIP-57 Zap receipts. It does not claim to show wallet balance. Receipts are provider-signed statements, not independent cryptographic proof of payment; relay history may be incomplete.
+- `/transparency` reports recorded NIP-57 Zap receipts. Its help description is “Shows the balance for the project. Zap to keep it online.” Receipts are provider-signed statements, not independent cryptographic proof of payment; relay history may be incomplete.
 - `/models` only lists the administrator-configured `AGENT_AVAILABLE_MODELS` allowlist. `/config` and `/config/model N` store a per-pubkey `provider/model` preference in SQLite and revalidate it on every use. A removed model falls back to the global model.
 - Verified NIP-57 receipts with whole-sat amounts are credited idempotently to the payer. Fractional-sat receipts remain recorded for transparency but are not rounded into credits.
-- An explicit positive `AI_REPLY_PRICE_SATS` is required to enable `BILLING_MODE=credits`; billing defaults to free. Charges, refunds, and insufficient-credit handling are transactional/idempotent. Commands such as `/stats` are free.
+- An explicit positive `AI_REPLY_PRICE_SATS` is required to enable `BILLING_MODE=credits`; billing defaults to free. `FREE_ACCESS_PUBKEYS` is a comma-separated list of pubkeys exempt from credits charges. Charges, refunds, and insufficient-credit handling are transactional/idempotent.
 - Docker uses the same `.env` provider/model/fallback settings as local execution. The image includes OpenCode CLI 2.5.1; its XDG runtime paths use the writable `/tmp` tmpfs while the container root remains read-only.
 - Docker currently starts with OpenCode `opencode/big-pickle`. The `.env` also configures Ollama as a fallback; it is unreachable from the container, so logs contain a fallback health warning. The primary provider is OpenCode.
 - Documentation (`README.md`, `AGENT.md`, `prompts/system.md`, and all files under `docs/`) is in English. `AGENT.md` requires future project documentation to remain in English.
-- Latest verification after the help/docs update: `bun test` (29 tests, 161 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted and is listening; startup logs show OpenCode CLI with `opencode/big-pickle`.
+- Latest verification after `/status` and free-access changes: `bun test` (30 tests, 165 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted and is listening; startup logs show OpenCode CLI with `opencode/big-pickle`. Billing remains `free`; no real Zap was sent.
 
 ## V1 — Production readiness
 
@@ -43,8 +43,8 @@ V1 is free: it does not require a balance or charge for queries. Keep `AGENT_ALL
 ### Commands
 
 - [x] Shared command dispatcher handles public notes and private messages before model invocation.
-- [x] `/stats` returns only the requesting pubkey's answered, skipped, and failed request counts.
-- [x] `/transparency` reports verified NIP-57 receipt totals without presenting them as wallet balance.
+- [x] `/status` returns only the requesting pubkey's answered, skipped, and failed request counts, plus `Balance: Free account` or the remaining balance in sats.
+- [x] `/transparency` reports recorded NIP-57 receipt totals and uses the requested project-support description.
 - [x] `/models`, `/config`, `/config/model N`, and `/balance` are implemented. Model listing and configuration are DM-only; selections are stored canonically and checked against the environment allowlist.
 - [x] Verify the compact one-line `/help` formatter and public-command filtering with automated tests; deployed the update in Docker.
 - [x] `/help` is the canonical command list. No external documentation website or Nostr profile change is required.
@@ -57,6 +57,7 @@ V1 is free: it does not require a balance or charge for queries. Keep `AGENT_ALL
 - [x] Credit the payer idempotently for receipts whose amounts are whole sats.
 - [x] Debit and refund AI queries transactionally and idempotently; insufficient balance does not invoke the model.
 - [x] Keep billing disabled by default and require an explicit positive admin-configured price before credits mode can start.
+- [x] Allow comma-separated `FREE_ACCESS_PUBKEYS` to bypass charges in credits mode.
 - [ ] Perform a real small Zap and confirm a provider-signed `kind:9735` receipt is observed on configured relays.
 - [ ] Complete end-to-end payment acceptance tests before enabling `BILLING_MODE=credits` in production.
 - [ ] Measure relay history coverage and decide whether additional relays or an audit snapshot are needed.
@@ -73,4 +74,4 @@ Regardless of the language used in the agent conversation, all project deliverab
 
 ## Handoff
 
-The compact help and English documentation are verified and deployed. Remaining release blockers are a real Zap test, production-readiness checks, and the configured but unreachable Ollama fallback.
+The `/status`, `FREE_ACCESS_PUBKEYS`, and `/transparency` help changes are verified and running in Docker. Billing remains `free`, so payment testing still requires configuring `BILLING_MODE=credits` and a positive `AI_REPLY_PRICE_SATS`; a real Zap test remains pending.

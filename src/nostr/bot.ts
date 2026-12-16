@@ -437,8 +437,11 @@ export class AskNostrBot {
     let response: string;
     if (command?.kind === "help") {
       response = formatCommandHelp(true);
-    } else if (command?.kind === "stats") {
-      response = formatUserStats(this.store.getUserRequestStats(pubkey));
+    } else if (command?.kind === "status") {
+      response = formatUserStats(
+        this.store.getUserRequestStats(pubkey),
+        this.getAccountBalanceLabel(pubkey),
+      );
     } else if (command?.kind === "transparency") {
       response = formatZapTransparency(
         this.store.getZapTransparencyStats(),
@@ -481,6 +484,16 @@ export class AskNostrBot {
       author: nip19.npubEncode(pubkey),
       command: command?.kind ?? "unsupported",
     });
+  }
+
+  private getAccountBalanceLabel(pubkey: string): string {
+    if (
+      this.config.billing.mode === "free" ||
+      this.config.billing.freeAccessPubkeys.has(pubkey)
+    ) {
+      return "Free account";
+    }
+    return `${this.store.getUserBalanceSats(pubkey)} sats`;
   }
 
   private async sendPrivateMessage(
@@ -650,8 +663,11 @@ export class AskNostrBot {
 
       if (command?.kind === "help") {
         responseContent = formatCommandHelp(false);
-      } else if (command?.kind === "stats") {
-        responseContent = formatUserStats(this.store.getUserRequestStats(event.pubkey));
+      } else if (command?.kind === "status") {
+        responseContent = formatUserStats(
+          this.store.getUserRequestStats(event.pubkey),
+          this.getAccountBalanceLabel(event.pubkey),
+        );
       } else if (command?.kind === "transparency") {
         responseContent = formatZapTransparency(
           this.store.getZapTransparencyStats(),
@@ -673,7 +689,11 @@ export class AskNostrBot {
         const selected = preference && this.config.agent.availableModels.some(
           (model) => model.provider === preference.provider && model.model === preference.model,
         ) ? preference as { provider: import("../config.ts").AgentProviderName; model: string } : undefined;
-        if (this.config.billing.mode === "credits" && this.config.billing.answerPriceSats) {
+        if (
+          this.config.billing.mode === "credits" &&
+          this.config.billing.answerPriceSats &&
+          !this.config.billing.freeAccessPubkeys.has(event.pubkey)
+        ) {
           if (!this.store.debitForRequest(event.pubkey, event.id, this.config.billing.answerPriceSats, nowSec)) {
              responseContent = `Insufficient credits. Price per answer: ${this.config.billing.answerPriceSats} sats. Check /balance by DM.`;
           } else {
@@ -765,8 +785,8 @@ export class AskNostrBot {
             ? "The /help command is complete. Its result is in the thread."
             : command?.kind === "transparency"
               ? "The /transparency command is complete. Its result is in the thread."
-            : command?.kind === "stats"
-              ? "The /stats command is complete. Its result is in the thread."
+            : command?.kind === "status"
+              ? "The /status command is complete. Its result is in the thread."
             : command?.kind === "unknown"
               ? "The command request is complete. I replied in the thread."
               : "Your request is complete. I posted the reply in the thread.";
