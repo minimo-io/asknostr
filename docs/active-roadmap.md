@@ -17,7 +17,7 @@ Design, implementation details, and test evidence for the first public bot tests
 - Local and Docker executions use `ASKNOSTR_DATA_DIR` for the same database. Docker bind-mounts the directory at `/app/data`; an instance lock prevents two asknostr processes from sharing a database.
 - NIP-65 `kind:10002` relays are discovered at startup, with `NOSTR_RELAYS` as bootstrap and fallback.
 - NIP-17 (`kind:1059`) and legacy NIP-04 (`kind:4`) DMs are supported. Replies use the incoming protocol; the bot publishes its NIP-17 relay list (`kind:10050`) if needed.
-- `/help` is generated from the same command catalog as the parser. Public help omits DM-only commands. It now renders one short line per command; tests verify compact private help and public filtering.
+- `/help` is generated from the same command catalog as the parser. Public help omits DM-only commands. Help and all fixed command responses are in English; help renders one short line per command, with tests for compact output and public-command filtering.
 - `/transparency` counts verified, recorded NIP-57 Zap receipts. It does not claim to show wallet balance. Receipts are provider-signed statements, not independent cryptographic proof of payment; relay history may be incomplete.
 - `/models` only lists the administrator-configured `AGENT_AVAILABLE_MODELS` allowlist. `/config` and `/config/model N` store a per-pubkey `provider/model` preference in SQLite and revalidate it on every use. A removed model falls back to the global model.
 - Verified NIP-57 receipts with whole-sat amounts are credited idempotently to the payer. Fractional-sat receipts remain recorded for transparency but are not rounded into credits.
@@ -25,7 +25,7 @@ Design, implementation details, and test evidence for the first public bot tests
 - Docker uses the same `.env` provider/model/fallback settings as local execution. The image includes OpenCode CLI 2.5.1; its XDG runtime paths use the writable `/tmp` tmpfs while the container root remains read-only.
 - Docker currently starts with OpenCode `opencode/big-pickle`. The `.env` also configures Ollama as a fallback; it is unreachable from the container, so logs contain a fallback health warning. The primary provider is OpenCode.
 - Documentation (`README.md`, `AGENT.md`, `prompts/system.md`, and all files under `docs/`) is in English. `AGENT.md` requires future project documentation to remain in English.
-- Latest verification after the help/docs update: `bun test` (29 tests, 159 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted and is listening; startup logs show OpenCode CLI with `opencode/big-pickle`.
+- Latest verification after the help/docs update: `bun test` (29 tests, 161 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted and is listening; startup logs show OpenCode CLI with `opencode/big-pickle`.
 
 ## V1 — Production readiness
 
@@ -69,7 +69,7 @@ No real Zap has been performed for this deployment. Do not enable credits billin
 
 ## Documentation policy
 
-All project documentation—including user guides, roadmaps, and historical records—must be written in English. Keep [`GUIDE.md`](GUIDE.md) aligned with implemented command behavior. `/help` remains the canonical user-facing command list.
+Regardless of the language used in the agent conversation, all project deliverables and fixed user-facing text—including bot commands/help, documentation, prompts, examples, and generated files—must be in English. This rule is in [`AGENT.md`](../AGENT.md). Keep [`GUIDE.md`](GUIDE.md) aligned with implemented command behavior. `/help` remains the canonical user-facing command list.
 
 ## Handoff
 

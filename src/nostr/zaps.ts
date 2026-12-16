@@ -184,24 +184,24 @@ export function formatZapTransparency(
 ): string {
   if (!trustedProviderPubkey) {
     return [
-      "Transparencia de Zaps de Nostr (NIP-57)",
-      "No se puede verificar la fuente de recibos Lightning ahora mismo; esto no significa que se hayan recibido 0 sats.",
+      "Nostr Zap transparency (NIP-57)",
+      "The Lightning receipt source cannot be verified right now; this does not mean that 0 sats were received.",
     ].join("\n");
   }
 
   const sats = stats.totalMsats / 1000;
-  const formattedSats = new Intl.NumberFormat("es-ES", {
+  const formattedSats = new Intl.NumberFormat("en-US", {
     maximumFractionDigits: 3,
   }).format(sats);
   const latest = stats.latestReceiptAt
     ? new Date(stats.latestReceiptAt * 1000).toISOString()
-    : "ninguno registrado";
+    : "none recorded";
   return [
-    "Transparencia de Zaps de Nostr (NIP-57)",
-    `Recibos verificados registrados: ${stats.receiptCount}`,
-    `Importe acumulado registrado: ${formattedSats} sats`,
-    `Último recibo registrado: ${latest}`,
-    `Fuente autorizada: proveedor LNURL ${trustedProviderPubkey.slice(0, 12)}…`,
-    "Esto suma recibos NIP-57 observados en nuestros relays; no es el saldo de la wallet y el historial puede ser incompleto.",
+    "Nostr Zap transparency (NIP-57)",
+    `Verified receipts recorded: ${stats.receiptCount}`,
+    `Recorded total: ${formattedSats} sats`,
+    `Latest receipt: ${latest}`,
+    `Trusted source: LNURL provider ${trustedProviderPubkey.slice(0, 12)}…`,
+    "This is the total of NIP-57 receipts observed on our relays, not wallet balance; history may be incomplete.",
   ].join("\n");
 }

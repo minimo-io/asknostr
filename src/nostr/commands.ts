@@ -15,37 +15,37 @@ export const BOT_COMMANDS = [
   {
     kind: "help",
     name: "help",
-    description: "Muestra esta lista.",
+    description: "Shows this command list.",
   },
   {
     kind: "stats",
     name: "stats",
-    description: "Tus solicitudes respondidas, omitidas y fallidas.",
+    description: "Shows your answered, skipped, and failed requests.",
   },
   {
     kind: "transparency",
     name: "transparency",
-    description: "Zaps Nostr registrados; no es saldo de wallet.",
+    description: "Shows recorded Nostr Zaps; not wallet balance.",
   },
   {
     kind: "models",
     name: "models",
-    description: "Modelos habilitados para elegir.",
+    description: "Lists models enabled for selection.",
   },
   {
     kind: "config",
     name: "config",
-    description: "Muestra tu modelo seleccionado.",
+    description: "Shows your selected model.",
   },
   {
     kind: "config_model",
     name: "config/model N",
-    description: "Cambia al modelo numerado.",
+    description: "Selects model number N.",
   },
   {
     kind: "balance",
     name: "balance",
-    description: "Créditos disponibles en sats.",
+    description: "Shows your available credits in sats.",
   },
 ] as const;
 
@@ -137,33 +137,33 @@ export interface UserRequestStats {
 
 export function formatUserStats(stats: UserRequestStats): string {
   return [
-    "Tus estadísticas de asknostr:",
-    `• Respuestas: ${stats.replied}`,
-    `• Omitidas: ${stats.skipped}`,
-    `• Fallidas: ${stats.failed}`,
+    "Your asknostr stats:",
+    `• Answered: ${stats.replied}`,
+    `• Skipped: ${stats.skipped}`,
+    `• Failed: ${stats.failed}`,
   ].join("\n");
 }
 
 export function formatCommandHelp(privateMessage = true): string {
   const commands = privateMessage ? BOT_COMMANDS : BOT_COMMANDS.slice(0, 3);
   return [
-    "Comandos disponibles:",
+    "Available commands:",
     ...commands.map((command) => `/${command.name} — ${command.description}`),
   ].join("\n");
 }
 
 export function formatModels(models: AvailableModel[], selected?: AvailableModel): string {
-  if (models.length === 0) return "El administrador aún no ha habilitado modelos para selección.";
+  if (models.length === 0) return "The administrator has not enabled any models for selection yet.";
   return [
-    "Modelos disponibles:",
+    "Available models:",
     ...models.map((model, i) =>
-      `${i + 1}. ${model.label} (${model.provider}/${model.model})${selected?.provider === model.provider && selected.model === model.model ? " — actual" : ""}`,
+      `${i + 1}. ${model.label} (${model.provider}/${model.model})${selected?.provider === model.provider && selected.model === model.model ? " — current" : ""}`,
     ),
-    "Cambia tu selección por DM con /config/model N.",
+    "Change your selection in a DM with /config/model N.",
   ].join("\n");
 }
 
 export function formatUnknownCommand(name: string): string {
   const available = BOT_COMMANDS.map((command) => `/${command.name}`).join(", ");
-  return `No reconozco /${name}. Comandos disponibles: ${available}.`;
+  return `Unknown command /${name}. Available commands: ${available}.`;
 }

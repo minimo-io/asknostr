@@ -447,21 +447,21 @@ export class AskNostrBot {
     } else if (command?.kind === "models") {
       response = formatModels(this.config.agent.availableModels, configuredModel);
     } else if (command?.kind === "config") {
-      response = `Modelo actual: ${configuredModel?.label ?? `${this.config.agent.provider}/${this.config.agent.model}`}.\nUsa /models y luego /config/model N para cambiarlo.`;
+       response = `Current model: ${configuredModel?.label ?? `${this.config.agent.provider}/${this.config.agent.model}`}.\nUse /models, then /config/model N to change it.`;
     } else if (command?.kind === "config_model") {
       const model = this.config.agent.availableModels[command.index - 1];
       if (!model) {
-        response = `Índice no válido. Elige un número entre 1 y ${this.config.agent.availableModels.length} con /models.`;
+         response = `Invalid number. Choose an index from 1 to ${this.config.agent.availableModels.length} using /models.`;
       } else {
         this.store.setUserModel(pubkey, model.provider, model.model, nowSec);
-        response = `Modelo actualizado: ${model.label} (${model.provider}/${model.model}).`;
+         response = `Model updated: ${model.label} (${model.provider}/${model.model}).`;
       }
     } else if (command?.kind === "balance") {
-      response = `Créditos disponibles: ${this.store.getUserBalanceSats(pubkey)} sats.`;
+       response = `Available credits: ${this.store.getUserBalanceSats(pubkey)} sats.`;
     } else if (command?.kind === "unknown") {
       response = formatUnknownCommand(command.name);
     } else {
-      response = "Por ahora los mensajes privados solo aceptan comandos. Prueba /help.";
+       response = "Private messages currently support commands only. Try /help.";
     }
 
     const sent = await this.sendPrivateMessage(pubkey, response, replyToEventId, protocol);
@@ -660,7 +660,7 @@ export class AskNostrBot {
       } else if (command?.kind === "unknown") {
         responseContent = formatUnknownCommand(command.name);
       } else if (["models", "config", "config_model", "balance"].includes(command?.kind ?? "")) {
-        responseContent = "Ese comando solo está disponible por DM. Escribe /help en un mensaje privado.";
+         responseContent = "That command is available by DM only. Send /help in a private message.";
       } else {
         const reconstructed = await this.threads.reconstruct(event);
         rootEvent = reconstructed.rootEvent;
@@ -675,7 +675,7 @@ export class AskNostrBot {
         ) ? preference as { provider: import("../config.ts").AgentProviderName; model: string } : undefined;
         if (this.config.billing.mode === "credits" && this.config.billing.answerPriceSats) {
           if (!this.store.debitForRequest(event.pubkey, event.id, this.config.billing.answerPriceSats, nowSec)) {
-            responseContent = `Créditos insuficientes. Precio por respuesta: ${this.config.billing.answerPriceSats} sats. Consulta /balance por DM.`;
+             responseContent = `Insufficient credits. Price per answer: ${this.config.billing.answerPriceSats} sats. Check /balance by DM.`;
           } else {
             chargedSats = this.config.billing.answerPriceSats;
             answer = await this.agent.answer(contextPrompt, selected);
@@ -762,14 +762,14 @@ export class AskNostrBot {
       try {
         const receipt =
           command?.kind === "help"
-            ? "El comando /help se completó. Su resultado está en el hilo."
+            ? "The /help command is complete. Its result is in the thread."
             : command?.kind === "transparency"
-              ? "El comando /transparency se completó. Su resultado está en el hilo."
+              ? "The /transparency command is complete. Its result is in the thread."
             : command?.kind === "stats"
-              ? "El comando /stats se completó. Su resultado está en el hilo."
+              ? "The /stats command is complete. Its result is in the thread."
             : command?.kind === "unknown"
-              ? "La solicitud de comando se completó. Te respondí en el hilo."
-              : "Tu consulta se completó. Publiqué la respuesta en el hilo.";
+              ? "The command request is complete. I replied in the thread."
+              : "Your request is complete. I posted the reply in the thread.";
         await this.sendPrivateMessage(event.pubkey, receipt, signedReply.id);
       } catch (err) {
         logger.warn("Could not send private completion receipt", {

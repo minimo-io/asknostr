@@ -105,8 +105,10 @@ describe("command parsing and user-scoped stats", () => {
       "balance",
     ]);
     expect(formatCommandHelp()).toContain("/transparency");
-    expect(help).not.toContain("Público:");
-    expect(help).not.toContain("Privado:");
+    expect(help).toContain("Available commands:");
+    expect(help).not.toContain("Public:");
+    expect(help).not.toContain("Private:");
+    expect(help).not.toContain("Muestra");
     expect(help.split("\n")).toHaveLength(BOT_COMMANDS.length + 1);
     const publicHelp = formatCommandHelp(false);
     expect(publicHelp).not.toContain("/models");
@@ -118,15 +120,15 @@ describe("command parsing and user-scoped stats", () => {
       { receiptCount: 2, totalMsats: 21_500, latestReceiptAt: 1_700_000_000 },
       "a".repeat(64),
     );
-    expect(formatted).toContain("21,5 sats");
+    expect(formatted).toContain("21.5 sats");
     expect(formatted).toContain("2");
-    expect(formatted).toContain("no es el saldo de la wallet");
+    expect(formatted).toContain("not wallet balance");
     expect(
       formatZapTransparency(
         { receiptCount: 0, totalMsats: 0, latestReceiptAt: null },
         null,
       ),
-    ).toContain("no significa que se hayan recibido 0 sats");
+    ).toContain("does not mean that 0 sats were received");
   });
 
   test("discovers the trusted NIP-57 signer from the bot's signed profile and LNURL metadata", async () => {
@@ -275,7 +277,7 @@ describe("command parsing and user-scoped stats", () => {
         skipped: 0,
         failed: 1,
       });
-      expect(formatUserStats(store.getUserRequestStats(alice.pk))).toContain("Respuestas: 1");
+      expect(formatUserStats(store.getUserRequestStats(alice.pk))).toContain("Answered: 1");
     } finally {
       store.close();
     }

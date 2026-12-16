@@ -1,8 +1,12 @@
 # Agent instructions
 
+## 🚨 NON-NEGOTIABLE: ALL PROJECT OUTPUT MUST BE ENGLISH
+
+Regardless of the language the user speaks with the agent, all project deliverables and fixed user-facing text MUST be in English: source comments and strings, bot commands and `/help`, every fixed bot response, docs, prompts, examples, and generated project files. Never switch project output to Spanish (or another language) merely because a user or agent message uses that language. Change runtime language behavior only when explicitly requested as a product requirement.
+
 Before making project changes, read the [active roadmap](docs/active-roadmap.md) and check the current Git status. Continue from its stated phase and handoff, preserve existing local changes, and update the roadmap only after verifying completed work.
 
-Write all project documentation in English, including user guides, roadmaps, and historical records. Keep this rule and all documentation updates in English.
+Write all project documentation in English, including user guides, roadmaps, and historical records.
 
 Never add secrets, private keys, `.env` contents, or sensitive user data to the repository or roadmap. Record test commands and results, blockers, and the next handoff in the roadmap so work can continue across agents.
 
