@@ -51,6 +51,7 @@ import { BotStore, createStartupBackup } from "../src/store.ts";
 import {
   BOT_COMMANDS,
   formatCommandHelp,
+  formatModels,
   formatUserStats,
   formatUnknownCommand,
   parsePrivateBotCommand,
@@ -91,8 +92,13 @@ describe("command parsing and user-scoped stats", () => {
   });
 
   test("builds help dynamically from the implemented command catalog", () => {
-    const pricing = { mode: "credits" as const, answerPriceSats: 12 };
-    const help = formatCommandHelp(true, pricing);
+    const models = [{
+      provider: "opencode" as const,
+      model: "opencode/big-pickle",
+      label: "opencode/big-pickle",
+      priceSats: 12,
+    }];
+    const help = formatCommandHelp(true, models);
     for (const command of BOT_COMMANDS) {
       expect(help).toContain(`/${command.name}`);
       expect(help).toContain(command.description);
@@ -105,15 +111,18 @@ describe("command parsing and user-scoped stats", () => {
       "config",
       "config/model N",
     ]);
-    expect(formatCommandHelp(true, pricing)).toContain("/transparency");
+    expect(formatCommandHelp(true, models)).toContain("/transparency");
     expect(help).toContain("Each AI answer costs 12 sats. Commands are free.");
     expect(help.startsWith("Each AI answer costs 12 sats. Commands are free.\n\nAvailable commands:")).toBe(
       true,
     );
-    expect(formatCommandHelp(true, { mode: "credits", answerPriceSats: 37 })).toContain(
+    expect(formatCommandHelp(true, [{ ...models[0]!, priceSats: 37 }])).toContain(
       "Each AI answer costs 37 sats. Commands are free.",
     );
-    const freeHelp = formatCommandHelp(true, { mode: "free" });
+    expect(formatCommandHelp(true, [models[0]!, { ...models[0]!, model: "opencode/other", priceSats: 100 }])).toContain(
+      "AI answers cost 12 to 100 sats depending on the selected model. Commands are free.",
+    );
+    const freeHelp = formatCommandHelp(true, [{ ...models[0]!, priceSats: 0 }]);
     expect(freeHelp).toContain("AI answers are currently free. Commands are free.");
     expect(
       freeHelp.startsWith("AI answers are currently free. Commands are free.\n\nAvailable commands:"),
@@ -123,7 +132,7 @@ describe("command parsing and user-scoped stats", () => {
     expect(help).not.toContain("Private:");
     expect(help).not.toContain("Muestra");
     expect(help.split("\n")).toHaveLength(BOT_COMMANDS.length + 3);
-    const publicHelp = formatCommandHelp(false, pricing);
+    const publicHelp = formatCommandHelp(false, models);
     expect(publicHelp).not.toContain("/models");
     expect(publicHelp).toContain("Each AI answer costs 12 sats. Commands are free.");
     expect(publicHelp.startsWith("Each AI answer costs 12 sats. Commands are free.\n\n")).toBe(
@@ -133,17 +142,47 @@ describe("command parsing and user-scoped stats", () => {
   });
 
   test("shows formatted help after an unknown command, filtered for the conversation", () => {
-    const pricing = { mode: "credits" as const, answerPriceSats: 12 };
-    expect(formatUnknownCommand("stats", true, pricing)).toBe(
-      `Unknown command /stats.\n${formatCommandHelp(true, pricing)}`,
+    const models = [{
+      provider: "opencode" as const,
+      model: "opencode/big-pickle",
+      label: "opencode/big-pickle",
+      priceSats: 12,
+    }];
+    expect(formatUnknownCommand("stats", true, models)).toBe(
+      `Unknown command /stats.\n${formatCommandHelp(true, models)}`,
     );
-    const publicResponse = formatUnknownCommand("bogus", false, pricing);
-    expect(publicResponse).toBe(`Unknown command /bogus.\n${formatCommandHelp(false, pricing)}`);
+    const publicResponse = formatUnknownCommand("bogus", false, models);
+    expect(publicResponse).toBe(`Unknown command /bogus.\n${formatCommandHelp(false, models)}`);
     expect(publicResponse).toContain(
       "Unknown command /bogus.\nEach AI answer costs 12 sats. Commands are free.\n\nAvailable commands:",
     );
     expect(publicResponse).toContain("/status — Shows your request totals and balance or free-account status.");
     expect(publicResponse).not.toContain("/models");
+  });
+
+  test("lists each model with its configured sat price and current marker", () => {
+    const models = [
+      {
+        provider: "opencode" as const,
+        model: "opencode/deepseek-v4.1-flash-free",
+        label: "opencode/deepseek-v4.1-flash-free",
+        priceSats: 0,
+      },
+      {
+        provider: "opencode" as const,
+        model: "opencode/big-pickle",
+        label: "opencode/big-pickle",
+        priceSats: 100,
+      },
+    ];
+    expect(formatModels(models, models[0])).toBe(
+      [
+        "Available models:",
+        "1. opencode/deepseek-v4.1-flash-free — 0 sats — current",
+        "2. opencode/big-pickle — 100 sats",
+        "Change your selection in a DM with /config/model N.",
+      ].join("\n"),
+    );
   });
 
   test("formats Zap totals as NIP-57 receipts, not wallet balance", () => {
@@ -393,7 +432,7 @@ describe("env configuration & key parsing", () => {
     const cfg = loadConfig({
       NOSTR_SECRET_KEY: bot.nsec,
       AGENT_PROVIDER: "opencode",
-      AGENT_MODEL: "opencode/big-pickle",
+      AGENT_AVAILABLE_MODELS: "opencode/big-pickle:0",
       AGENT_FALLBACK_PROVIDER: "ollama",
       AGENT_FALLBACK_MODEL: "qwen3.5:4b",
       BOT_ALIASES: "@asknostr",
@@ -405,15 +444,23 @@ describe("env configuration & key parsing", () => {
     expect("profile" in cfg.nostr).toBe(false);
     expect(cfg.agent.provider).toBe("opencode");
     expect(cfg.agent.model).toBe("opencode/big-pickle");
+    expect(cfg.agent.availableModels).toEqual([
+      {
+        provider: "opencode",
+        model: "opencode/big-pickle",
+        label: "opencode/big-pickle",
+        priceSats: 0,
+      },
+    ]);
     expect(cfg.agent.fallbackProvider).toBe("ollama");
     expect(cfg.agent.fallbackModel).toBe("qwen3.5:4b");
     expect(cfg.agent.systemPromptSource).toContain("prompts/system.md");
-    expect(cfg.billing.mode).toBe("free");
+    expect(cfg.billing.freeAccessPubkeys.size).toBe(0);
   });
 
   test("supports codex and openai providers via AGENT_PROVIDER", () => {
     const cfgCodex = loadConfig(
-      { AGENT_PROVIDER: "codex", AGENT_MODEL: "o4-mini" },
+      { AGENT_PROVIDER: "codex", AGENT_AVAILABLE_MODELS: "o4-mini:0" },
       { requireNostrKey: false },
     );
     expect(cfgCodex.agent.provider).toBe("codex");
@@ -422,33 +469,49 @@ describe("env configuration & key parsing", () => {
     const cfgOpenAi = loadConfig(
       {
         AGENT_PROVIDER: "openai",
-        AGENT_MODEL: "grok-3-mini",
+        AGENT_AVAILABLE_MODELS: "grok-3-mini:100",
         OPENAI_BASE_URL: "https://api.x.ai/v1",
       },
       { requireNostrKey: false },
     );
     expect(cfgOpenAi.agent.provider).toBe("openai");
     expect(cfgOpenAi.agent.model).toBe("grok-3-mini");
+    expect(cfgOpenAi.agent.availableModels[0]?.priceSats).toBe(100);
     expect(cfgOpenAi.agent.openai.baseUrl).toBe("https://api.x.ai/v1");
   });
 
-  test("fails closed instead of advertising unsupported credits billing", () => {
-    expect(() => loadConfig({ BILLING_MODE: "credits" }, { requireNostrKey: false })).toThrow(
-      "requires a positive AI_REPLY_PRICE_SATS",
+  test("requires model:priceSats entries with non-negative whole-sat prices", () => {
+    expect(() => loadConfig({ AGENT_AVAILABLE_MODELS: "gpt-test" }, { requireNostrKey: false })).toThrow(
+      '"model:priceSats"',
+    );
+    expect(() => loadConfig({ AGENT_AVAILABLE_MODELS: "gpt-test:-1" }, { requireNostrKey: false })).toThrow(
+      "non-negative whole number of sats",
+    );
+    expect(() => loadConfig({ AGENT_AVAILABLE_MODELS: "gpt-test:1.5" }, { requireNostrKey: false })).toThrow(
+      "non-negative whole number of sats",
     );
   });
 
-  test("loads only the administrator's explicit user-selectable model allowlist", () => {
+  test("uses one comma-separated model list with per-model prices and the first model as default", () => {
     const cfg = loadConfig({
-      AGENT_AVAILABLE_MODELS:
-        '[{"provider":"openai","model":"gpt-test","label":"Test model"}]',
+      AGENT_PROVIDER: "openai",
+      AGENT_AVAILABLE_MODELS: "gpt-test:0, gpt-other:100",
     }, { requireNostrKey: false });
+    expect(cfg.agent.model).toBe("gpt-test");
     expect(cfg.agent.availableModels).toEqual([
-      { provider: "openai", model: "gpt-test", label: "Test model" },
+      { provider: "openai", model: "gpt-test", label: "gpt-test", priceSats: 0 },
+      { provider: "openai", model: "gpt-other", label: "gpt-other", priceSats: 100 },
     ]);
-    expect(loadConfig({}, { requireNostrKey: false }).agent.availableModels).toEqual([]);
+    expect(loadConfig({}, { requireNostrKey: false }).agent.availableModels).toEqual([
+      {
+        provider: "opencode",
+        model: "opencode/big-pickle",
+        label: "opencode/big-pickle",
+        priceSats: 0,
+      },
+    ]);
     expect(() => loadConfig({
-      AGENT_AVAILABLE_MODELS: '[{"provider":"openai","model":"gpt-test"},{"provider":"openai","model":"gpt-test"}]',
+      AGENT_AVAILABLE_MODELS: "gpt-test:0,gpt-test:100",
     }, { requireNostrKey: false })).toThrow("duplicate model");
   });
 

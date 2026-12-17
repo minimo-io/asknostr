@@ -6,12 +6,12 @@ import { bytesToHex, hexToBytes } from "nostr-tools/utils";
 
 export type AgentProviderName = "opencode" | "ollama" | "codex" | "openai";
 export type OpencodeMode = "auto" | "zen" | "server" | "cli";
-export type BillingMode = "free" | "credits";
 
 export interface AvailableModel {
   provider: AgentProviderName;
   model: string;
   label: string;
+  priceSats: number;
 }
 
 export interface AppConfig {
@@ -33,8 +33,6 @@ export interface AppConfig {
     dryRun: boolean;
   };
   billing: {
-    mode: BillingMode;
-    answerPriceSats?: number;
     freeAccessPubkeys: Set<string>;
   };
   dbPath: string;
@@ -202,36 +200,46 @@ function parseProvider(raw: string | undefined, fallback: AgentProviderName): Ag
   );
 }
 
-function parseAvailableModels(raw: string | undefined): AvailableModel[] {
-  if (!raw?.trim()) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error("AGENT_AVAILABLE_MODELS must be a JSON array of {provider, model, label?} objects.");
+function parseAvailableModels(
+  raw: string | undefined,
+  provider: AgentProviderName,
+  fallbackModel: string,
+): AvailableModel[] {
+  const configured = parseList(raw);
+  if (configured.length === 0) {
+    return fallbackModel
+      ? [{ provider, model: fallbackModel, label: fallbackModel, priceSats: 0 }]
+      : [];
   }
-  if (!Array.isArray(parsed) || parsed.length > 50) {
-    throw new Error("AGENT_AVAILABLE_MODELS must be a JSON array containing at most 50 models.");
+  if (configured.length > 50) {
+    throw new Error("AGENT_AVAILABLE_MODELS must contain at most 50 models.");
   }
 
   const seen = new Set<string>();
-  return parsed.map((entry, index) => {
-    if (!entry || typeof entry !== "object") {
-      throw new Error(`AGENT_AVAILABLE_MODELS[${index}] must be an object.`);
+  return configured.map((entry, index) => {
+    const separator = entry.lastIndexOf(":");
+    if (separator <= 0 || separator === entry.length - 1) {
+      throw new Error(
+        `AGENT_AVAILABLE_MODELS entry ${index + 1} must be "model:priceSats" (for example opencode/big-pickle:100).`,
+      );
     }
-    const item = entry as Record<string, unknown>;
-    const provider = parseProvider(String(item.provider ?? ""), "opencode");
-    const model = typeof item.model === "string" ? item.model.trim() : "";
-    const label = typeof item.label === "string" ? item.label.trim() : model;
-    if (!model || model.length > 160 || !label || label.length > 80) {
-      throw new Error(`AGENT_AVAILABLE_MODELS[${index}] needs a model and a label of at most 80 characters.`);
+    const model = entry.slice(0, separator).trim();
+    const rawPrice = entry.slice(separator + 1).trim();
+    if (!model || model.length > 160) {
+      throw new Error(`AGENT_AVAILABLE_MODELS entry ${index + 1} needs a model of at most 160 characters.`);
     }
-    const key = `${provider}:${model}`;
-    if (seen.has(key)) {
-      throw new Error(`AGENT_AVAILABLE_MODELS contains duplicate model "${key}".`);
+    if (!/^\d+$/.test(rawPrice)) {
+      throw new Error(`AGENT_AVAILABLE_MODELS entry ${index + 1} price must be a non-negative whole number of sats.`);
     }
-    seen.add(key);
-    return { provider, model, label };
+    const priceSats = Number(rawPrice);
+    if (!Number.isSafeInteger(priceSats)) {
+      throw new Error(`AGENT_AVAILABLE_MODELS entry ${index + 1} price is too large.`);
+    }
+    if (seen.has(model)) {
+      throw new Error(`AGENT_AVAILABLE_MODELS contains duplicate model "${model}".`);
+    }
+    seen.add(model);
+    return { provider, model, label: model, priceSats };
   });
 }
 
@@ -296,15 +304,13 @@ export function loadConfig(
   const rawFallback = (env.AGENT_FALLBACK_PROVIDER ?? env.LLM_FALLBACK_PROVIDER)?.trim();
   const fallbackProvider = rawFallback ? parseProvider(rawFallback, provider) : undefined;
 
-  const legacyModel =
-    provider === "opencode"
-      ? env.OPENCODE_MODEL
-      : provider === "ollama"
-        ? env.OLLAMA_MODEL
-        : undefined;
-
-  const model =
-    env.AGENT_MODEL?.trim() || legacyModel?.trim() || DEFAULT_MODEL_BY_PROVIDER[provider];
+  const defaultModel = DEFAULT_MODEL_BY_PROVIDER[provider];
+  const availableModels = parseAvailableModels(
+    env.AGENT_AVAILABLE_MODELS,
+    provider,
+    defaultModel,
+  );
+  const model = availableModels[0]?.model ?? defaultModel;
 
   const effectiveFallback = fallbackProvider !== provider ? fallbackProvider : undefined;
   const fallbackModel = effectiveFallback
@@ -322,25 +328,6 @@ export function loadConfig(
       `Invalid OPENCODE_MODE "${env.OPENCODE_MODE}". Supported: "auto", "zen", "server", "cli".`,
     );
   }
-
-  const rawBilling = (env.BILLING_MODE ?? "free").trim().toLowerCase();
-  if (rawBilling !== "free" && rawBilling !== "credits") {
-    throw new Error(`Invalid BILLING_MODE "${env.BILLING_MODE}". Supported: "free", "credits".`);
-  }
-  const rawAnswerPrice = env.AI_REPLY_PRICE_SATS?.trim();
-  const answerPriceSats = rawAnswerPrice ? Number(rawAnswerPrice) : undefined;
-  if (
-    answerPriceSats !== undefined &&
-    (!Number.isSafeInteger(answerPriceSats) || answerPriceSats < 0)
-  ) {
-    throw new Error("AI_REPLY_PRICE_SATS must be a non-negative whole number of sats.");
-  }
-  if (rawBilling === "credits" && (!answerPriceSats || answerPriceSats <= 0)) {
-    throw new Error(
-      "BILLING_MODE=credits requires a positive AI_REPLY_PRICE_SATS value; no price is enabled by default.",
-    );
-  }
-  const availableModels = parseAvailableModels(env.AGENT_AVAILABLE_MODELS);
 
   const { prompt: systemPrompt, source: systemPromptSource } = resolveSystemPrompt(env);
 
@@ -363,8 +350,6 @@ export function loadConfig(
       dryRun: parseBool(env.DRY_RUN, false),
     },
     billing: {
-      mode: rawBilling,
-      answerPriceSats,
       freeAccessPubkeys,
     },
     dbPath,

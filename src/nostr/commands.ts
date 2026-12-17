@@ -1,5 +1,5 @@
 import { nip19 } from "nostr-tools";
-import type { AvailableModel, BillingMode } from "../config.ts";
+import type { AvailableModel } from "../config.ts";
 
 export type ParsedBotCommand =
   | { kind: "help" }
@@ -129,11 +129,6 @@ export interface UserRequestStats {
   failed: number;
 }
 
-export interface HelpPricing {
-  mode: BillingMode;
-  answerPriceSats?: number;
-}
-
 export function formatUserStats(stats: UserRequestStats, balance: string): string {
   return [
     `Balance: ${balance}`,
@@ -145,14 +140,19 @@ export function formatUserStats(stats: UserRequestStats, balance: string): strin
   ].join("\n");
 }
 
-export function formatCommandHelp(privateMessage: boolean, pricing: HelpPricing): string {
+function formatPricingNotice(models: AvailableModel[]): string {
+  const prices = models.map((model) => model.priceSats);
+  const min = prices.length > 0 ? Math.min(...prices) : 0;
+  const max = prices.length > 0 ? Math.max(...prices) : 0;
+  if (max === 0) return "AI answers are currently free. Commands are free.";
+  if (min === max) return `Each AI answer costs ${min} sats. Commands are free.`;
+  return `AI answers cost ${min} to ${max} sats depending on the selected model. Commands are free.`;
+}
+
+export function formatCommandHelp(privateMessage: boolean, models: AvailableModel[]): string {
   const commands = privateMessage ? BOT_COMMANDS : BOT_COMMANDS.slice(0, 3);
-  const pricingNotice =
-    pricing.mode === "credits" && pricing.answerPriceSats
-      ? `Each AI answer costs ${pricing.answerPriceSats} sats. Commands are free.`
-      : "AI answers are currently free. Commands are free.";
   return [
-    pricingNotice,
+    formatPricingNotice(models),
     "",
     "Available commands:",
     ...commands.map((command) => `/${command.name} — ${command.description}`),
@@ -164,7 +164,7 @@ export function formatModels(models: AvailableModel[], selected?: AvailableModel
   return [
     "Available models:",
     ...models.map((model, i) =>
-      `${i + 1}. ${model.label} (${model.provider}/${model.model})${selected?.provider === model.provider && selected.model === model.model ? " — current" : ""}`,
+      `${i + 1}. ${model.label} — ${model.priceSats} sats${selected?.provider === model.provider && selected.model === model.model ? " — current" : ""}`,
     ),
     "Change your selection in a DM with /config/model N.",
   ].join("\n");
@@ -173,7 +173,7 @@ export function formatModels(models: AvailableModel[], selected?: AvailableModel
 export function formatUnknownCommand(
   name: string,
   privateMessage: boolean,
-  pricing: HelpPricing,
+  models: AvailableModel[],
 ): string {
-  return [`Unknown command /${name}.`, formatCommandHelp(privateMessage, pricing)].join("\n");
+  return [`Unknown command /${name}.`, formatCommandHelp(privateMessage, models)].join("\n");
 }

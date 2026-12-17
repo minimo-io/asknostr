@@ -222,8 +222,11 @@ export class AskNostrBot {
       privateMessageRelays: this.privateMessageRelays,
       provider: this.config.agent.provider,
       model: this.config.agent.model,
+      modelPrices: this.config.agent.availableModels.map((model) => ({
+        model: model.model,
+        priceSats: model.priceSats,
+      })),
       fallback: this.config.agent.fallbackProvider ?? "none",
-      billingMode: this.config.billing.mode,
       dryRun: this.config.nostr.dryRun,
       since: new Date(since * 1000).toISOString(),
     });
@@ -434,9 +437,10 @@ export class AskNostrBot {
           (model) => model.provider === selectedModel.provider && model.model === selectedModel.model,
         )
       : undefined;
+    const activeModel = configuredModel ?? this.config.agent.availableModels[0];
     let response: string;
     if (command?.kind === "help") {
-      response = formatCommandHelp(true, this.config.billing);
+      response = formatCommandHelp(true, this.config.agent.availableModels);
     } else if (command?.kind === "status") {
       response = formatUserStats(
         this.store.getUserRequestStats(pubkey),
@@ -448,19 +452,19 @@ export class AskNostrBot {
         this.zapReceiptPubkey,
       );
     } else if (command?.kind === "models") {
-      response = formatModels(this.config.agent.availableModels, configuredModel);
+      response = formatModels(this.config.agent.availableModels, activeModel);
     } else if (command?.kind === "config") {
-       response = `Current model: ${configuredModel?.label ?? `${this.config.agent.provider}/${this.config.agent.model}`}.\nUse /models, then /config/model N to change it.`;
+       response = `Current model: ${activeModel ? `${activeModel.label} — ${activeModel.priceSats} sats` : this.config.agent.model}.\nUse /models, then /config/model N to change it.`;
     } else if (command?.kind === "config_model") {
       const model = this.config.agent.availableModels[command.index - 1];
       if (!model) {
          response = `Invalid number. Choose an index from 1 to ${this.config.agent.availableModels.length} using /models.`;
       } else {
         this.store.setUserModel(pubkey, model.provider, model.model, nowSec);
-         response = `Model updated: ${model.label} (${model.provider}/${model.model}).`;
+         response = `Model updated: ${model.label} — ${model.priceSats} sats.`;
       }
     } else if (command?.kind === "unknown") {
-      response = formatUnknownCommand(command.name, true, this.config.billing);
+      response = formatUnknownCommand(command.name, true, this.config.agent.availableModels);
     } else {
        response = "Private messages currently support commands only. Try /help.";
     }
@@ -485,8 +489,9 @@ export class AskNostrBot {
   }
 
   private getAccountBalanceLabel(pubkey: string): string {
+    const allModelsFree = this.config.agent.availableModels.every((model) => model.priceSats === 0);
     if (
-      this.config.billing.mode === "free" ||
+      allModelsFree ||
       this.config.billing.freeAccessPubkeys.has(pubkey)
     ) {
       return "Free account";
@@ -660,7 +665,7 @@ export class AskNostrBot {
       });
 
       if (command?.kind === "help") {
-        responseContent = formatCommandHelp(false, this.config.billing);
+        responseContent = formatCommandHelp(false, this.config.agent.availableModels);
       } else if (command?.kind === "status") {
         responseContent = formatUserStats(
           this.store.getUserRequestStats(event.pubkey),
@@ -672,7 +677,7 @@ export class AskNostrBot {
           this.zapReceiptPubkey,
         );
       } else if (command?.kind === "unknown") {
-        responseContent = formatUnknownCommand(command.name, false, this.config.billing);
+        responseContent = formatUnknownCommand(command.name, false, this.config.agent.availableModels);
       } else if (["models", "config", "config_model"].includes(command?.kind ?? "")) {
          responseContent = "That command is available by DM only. Send /help in a private message.";
       } else {
@@ -684,18 +689,20 @@ export class AskNostrBot {
           this.config.nostr.aliases,
         );
         const preference = this.store.getUserModel(event.pubkey);
-        const selected = preference && this.config.agent.availableModels.some(
-          (model) => model.provider === preference.provider && model.model === preference.model,
-        ) ? preference as { provider: import("../config.ts").AgentProviderName; model: string } : undefined;
-        if (
-          this.config.billing.mode === "credits" &&
-          this.config.billing.answerPriceSats &&
-          !this.config.billing.freeAccessPubkeys.has(event.pubkey)
-        ) {
-          if (!this.store.debitForRequest(event.pubkey, event.id, this.config.billing.answerPriceSats, nowSec)) {
-             responseContent = `Insufficient credits. Price per answer: ${this.config.billing.answerPriceSats} sats. Check /status in a DM.`;
+        const selectedModel = preference
+          ? this.config.agent.availableModels.find(
+              (model) => model.provider === preference.provider && model.model === preference.model,
+            )
+          : undefined;
+        const selected = selectedModel
+          ? { provider: selectedModel.provider, model: selectedModel.model }
+          : undefined;
+        const priceSats = selectedModel?.priceSats ?? this.config.agent.availableModels[0]?.priceSats ?? 0;
+        if (priceSats > 0 && !this.config.billing.freeAccessPubkeys.has(event.pubkey)) {
+          if (!this.store.debitForRequest(event.pubkey, event.id, priceSats, nowSec)) {
+             responseContent = `Insufficient credits. Price for this model: ${priceSats} sats. Check /status in a DM.`;
           } else {
-            chargedSats = this.config.billing.answerPriceSats;
+            chargedSats = priceSats;
             answer = await this.agent.answer(contextPrompt, selected);
             responseContent = answer.text;
           }

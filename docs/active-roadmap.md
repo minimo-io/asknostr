@@ -1,8 +1,8 @@
 # asknostr — Active Roadmap
 
-**Status:** The compact `/help` output and English documentation are implemented and deployed. V2 commands, per-user model selection, NIP-57 receipt ledger, and optional credits billing are implemented. Docker runs OpenCode with `opencode/big-pickle` from the shared `.env`; its configured Ollama fallback is currently unreachable.
-**Updated:** 2026-12-16.
-**Current focus:** zero-balance billing check in Docker. Credits mode is temporarily enabled for this user test; do not treat this as production payment validation.
+**Status:** The compact `/help` output and English documentation are implemented and deployed. V2 commands, per-user model selection, per-model pricing, and the NIP-57 receipt ledger are implemented. Docker runs OpenCode with `opencode/deepseek-v4.1-flash-free` (0 sats, default) and `opencode/big-pickle` (100 sats) from the shared `.env`; its configured Ollama fallback is currently unreachable.
+**Updated:** 2026-12-17.
+**Current focus:** verify per-model pricing and command output in Docker. No real Zap or payment validation has been performed.
 
 ## Historical record
 
@@ -17,19 +17,19 @@ Design, implementation details, and test evidence for the first public bot tests
 - Local and Docker executions use `ASKNOSTR_DATA_DIR` for the same database. Docker bind-mounts the directory at `/app/data`; an instance lock prevents two asknostr processes from sharing a database.
 - NIP-65 `kind:10002` relays are discovered at startup, with `NOSTR_RELAYS` as bootstrap and fallback.
 - NIP-17 (`kind:1059`) and legacy NIP-04 (`kind:4`) DMs are supported. Replies use the incoming protocol; the bot publishes its NIP-17 relay list (`kind:10050`) if needed.
-- `/help` is generated from the same command catalog as the parser. Public help omits DM-only commands. Its first line reads the active billing configuration and shows the per-answer AI price, or says answers are free; commands are always free.
+- `/help` is generated from the same command catalog as the parser. Public help omits DM-only commands. Its first line summarizes configured model prices (free, a fixed price, or a range); commands are always free.
 - `/transparency` reports recorded NIP-57 Zap receipts. Its help description is “Shows the balance for the project. Zap to keep it online.” Receipts are provider-signed statements, not independent cryptographic proof of payment; relay history may be incomplete.
-- `/models` only lists the administrator-configured `AGENT_AVAILABLE_MODELS` allowlist. `/config` and `/config/model N` store a per-pubkey `provider/model` preference in SQLite and revalidate it on every use. A removed model falls back to the global model.
+- `/models` lists the administrator-configured comma-separated `AGENT_AVAILABLE_MODELS` entries (`model:priceSats`); its first entry is the default global model. Each model has its own sat price (0 = free), so no global billing mode or single price variable is used. `/config` and `/config/model N` store a per-pubkey `provider/model` preference in SQLite and revalidate it on every use. A removed model falls back to the first configured model.
 - Verified NIP-57 receipts with whole-sat amounts are credited idempotently to the payer. Fractional-sat receipts remain recorded for transparency but are not rounded into credits.
-- An explicit positive `AI_REPLY_PRICE_SATS` is required to enable `BILLING_MODE=credits`; billing defaults to free. `FREE_ACCESS_PUBKEYS` is a comma-separated list of pubkeys exempt from credits charges. Charges, refunds, and insufficient-credit handling are transactional/idempotent.
+- Model prices are configured per entry in `AGENT_AVAILABLE_MODELS` (`model:priceSats`; 0 = free), so billing mode is implicit in each model's price. `FREE_ACCESS_PUBKEYS` is a comma-separated list of pubkeys exempt from charges. Charges, refunds, and insufficient-credit handling are transactional/idempotent.
 - Docker uses the same `.env` provider/model/fallback settings as local execution. The image includes OpenCode CLI 2.5.1; its XDG runtime paths use the writable `/tmp` tmpfs while the container root remains read-only.
-- Docker currently starts with OpenCode `opencode/big-pickle`. The `.env` also configures Ollama as a fallback; it is unreachable from the container, so logs contain a fallback health warning. The primary provider is OpenCode.
+- Docker starts with OpenCode `opencode/deepseek-v4.1-flash-free` (0 sats) as the default and `opencode/big-pickle` (100 sats) as a selectable paid model. The `.env` also configures Ollama as a fallback; it is unreachable from the container, so logs contain a fallback health warning. The primary provider is OpenCode.
 - Documentation (`README.md`, `AGENT.md`, `prompts/system.md`, and all files under `docs/`) is in English. `AGENT.md` requires future project documentation to remain in English.
-- Latest verification after moving configured pricing to the first line of help: `bun test` (31 tests, 174 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted and in-container help was verified to start with the configured price. No real Zap was sent.
+- Verification after adding per-model pricing: `bun test` (32 tests, 181 assertions), `bun run typecheck`, `git diff --check`, and `docker compose config --quiet` pass. Docker was rebuilt/restarted and DM `/help`, `/models`, `/config`, and `/config/model 2` were verified with the configured prices. No real Zap was sent.
 
 ## V1 — Production readiness
 
-V1 is free: it does not require a balance or charge for queries. Keep `AGENT_ALLOW_WEB=false` unless the deployment policy explicitly changes.
+The default model is free and does not require a balance; paid models require credits unless the user is in `FREE_ACCESS_PUBKEYS`. Keep `AGENT_ALLOW_WEB=false` unless the deployment policy explicitly changes.
 
 - [ ] Select and secure the production Nostr identity; keep the private key outside Git and store a secure backup.
 - [ ] Verify relay coverage, profile, NIP-65 delivery, and a real mention from another account.
@@ -58,17 +58,17 @@ V1 is free: it does not require a balance or charge for queries. Keep `AGENT_ALL
 - [x] Persist receipt amounts in millisats and report recorded totals, not wallet balance.
 - [x] Credit the payer idempotently for receipts whose amounts are whole sats.
 - [x] Debit and refund AI queries transactionally and idempotently; insufficient balance does not invoke the model.
-- [x] Keep billing disabled by default and require an explicit positive admin-configured price before credits mode can start.
-- [x] Allow comma-separated `FREE_ACCESS_PUBKEYS` to bypass charges in credits mode.
+- [x] Keep the default model free at 0 sats and require an explicit positive per-model price before charging.
+- [x] Allow comma-separated `FREE_ACCESS_PUBKEYS` to bypass charges on paid models.
 - [ ] Perform a real small Zap and confirm a provider-signed `kind:9735` receipt is observed on configured relays.
-- [ ] Complete end-to-end payment acceptance tests before enabling `BILLING_MODE=credits` in production.
+- [ ] Complete end-to-end payment acceptance tests before relying on paid model charges in production.
 - [ ] Measure relay history coverage and decide whether additional relays or an audit snapshot are needed.
 
 ## Protocol and verification limits
 
 NIP-57 receipts are statements signed by the LNURL provider, not independent cryptographic proof that a payment occurred. Relay archives may omit events, so recorded totals are not guaranteed to cover every Zap. Exact wallet balance is outside the project scope.
 
-No real Zap has been performed for this deployment. Do not enable credits billing in production until pricing is approved and payment behavior has passed end-to-end validation.
+No real Zap has been performed for this deployment. Do not rely on paid model charges in production until pricing is approved and payment behavior has passed end-to-end validation.
 
 ## Documentation policy
 
@@ -76,4 +76,4 @@ Regardless of the language used in the agent conversation, all project deliverab
 
 ## Handoff
 
-Unknown-command responses include the formatted, visibility-filtered help list. `/help` and unknown-command help put the active AI answer cost from runtime billing config first; commands remain free. `/status` is the only user command for request totals and account balance, which appears first, separated from the stats by a blank line. Package version is 1.0.3. Docker is temporarily in credits mode for the requested zero-balance/Zap tests; the account must not be in `FREE_ACCESS_PUBKEYS`. No real Zap has been sent; validating actual payment receipts remains pending.
+Unknown-command responses include the formatted, visibility-filtered help list. `/help` and unknown-command help put the configured model price summary first; commands remain free. `/status` is the only user command for request totals and account balance, which appears first, separated from the stats by a blank line. Package version is 1.0.4. Docker uses per-model prices from `AGENT_AVAILABLE_MODELS`: the default DeepSeek model is free and `opencode/big-pickle` costs 100 sats. No real Zap has been sent; validating actual payment receipts remains pending.

@@ -27,7 +27,7 @@ Usage:
   bun run keygen                                 Generate a fresh Nostr keypair (nsec / npub)
   bun run doctor                                 Verify env config, SQLite DB, and agent provider health
   bun run stats                                  Show user & request metrics from SQLite
-  bun run ask "<prompt>"                         Test your configured AGENT_PROVIDER & AGENT_MODEL locally
+  bun run ask "<prompt>"                         Test your configured AGENT_PROVIDER & AGENT_AVAILABLE_MODELS locally
   bun run ask --event <nevent1...|note1...|hex>  Reconstruct any live Nostr thread & simulate a reply
 `);
 }
@@ -99,7 +99,7 @@ async function cmdDoctor(): Promise<void> {
     `[OK] Prompt source: ${config.agent.systemPromptSource} (${config.agent.systemPrompt.length} chars)`,
   );
   console.log(
-    `[OK] Billing mode: ${config.billing.mode} | NIP-65 user inbox delivery: ${config.nostr.outboxNip65Delivery}`,
+    `[OK] Models: ${config.agent.availableModels.map((model) => `${model.label} (${model.priceSats} sats)`).join(", ")} | NIP-65 user inbox delivery: ${config.nostr.outboxNip65Delivery}`,
   );
 
   try {
@@ -138,7 +138,9 @@ function cmdStats(): void {
     const st = store.getStats();
     console.log("=== asknostr stats ===\n");
     console.log(`  Database:          ${config.dbPath}`);
-    console.log(`  Billing mode:      ${config.billing.mode}`);
+    console.log(
+      `  Models:            ${config.agent.availableModels.map((model) => `${model.label}:${model.priceSats}`).join(", ")}`,
+    );
     console.log(`  Unique users:      ${st.totalUsers}`);
     console.log(`  Replied mentions:  ${st.repliedRequests}`);
     console.log(`  Skipped events:    ${st.skippedRequests}`);
