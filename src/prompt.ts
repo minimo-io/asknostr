@@ -76,6 +76,23 @@ export function renderNoteBody(
   return output.replace(/[ \t]{2,}/g, " ").trim();
 }
 
+/** Builds the XML-structured prompt for a direct private message (no mention required). */
+export function buildPrivateMessagePrompt(
+  content: string,
+  senderPubkey: string,
+  eventId: string,
+  createdAt: number,
+): string {
+  const question = content.trim() || "[User sent an empty private message.]";
+  const attrs = [
+    `author="@${escapeXmlAttr(shortPubkey(senderPubkey))}"`,
+    `timestamp="${new Date(createdAt * 1000).toISOString()}"`,
+    `id="${escapeXmlAttr(eventId.slice(0, 12))}"`,
+    `channel="private"`,
+  ].join(" ");
+  return `<user_summon ${attrs}>\n${question}\n</user_summon>`;
+}
+
 /**
  * Builds the XML-structured context prompt from a reconstructed Nostr thread.
  * Explicitly distinguishes `<thread_root>`, `<thread_ancestors>`, `<direct_parent>` ("the message above"),

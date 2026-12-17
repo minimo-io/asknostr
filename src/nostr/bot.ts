@@ -8,11 +8,11 @@ import {
   type Event,
 } from "nostr-tools";
 import type { SubCloser } from "nostr-tools/pool";
-import type { AppConfig } from "../config.ts";
+import type { AgentProviderName, AppConfig, AvailableModel } from "../config.ts";
 import { DatabaseInstanceLock } from "../instance-lock.ts";
 import { AgentRouter } from "../llm/index.ts";
 import { logger } from "../logger.ts";
-import { buildThreadContextPrompt } from "../prompt.ts";
+import { buildPrivateMessagePrompt, buildThreadContextPrompt } from "../prompt.ts";
 import { BotStore } from "../store.ts";
 import {
   formatCommandHelp,
@@ -40,6 +40,8 @@ import {
   validateZapReceipt,
 } from "./zaps.ts";
 
+const GENERIC_FAILURE_RESPONSE = "I couldn't process this request right now. Please try again later.";
+
 type PrivateRumor = ReturnType<typeof nip17.unwrapEvent>;
 type WorkItem =
   | { channel: "public"; event: Event }
@@ -49,6 +51,7 @@ type WorkItem =
       senderPubkey: string;
       content: string;
       replyToEventId: string;
+      createdAt: number;
       protocol: "nip17" | "nip04";
     };
 
@@ -346,6 +349,7 @@ export class AskNostrBot {
       senderPubkey: rumor.pubkey.toLowerCase(),
       content: rumor.content,
       replyToEventId: rumor.id,
+      createdAt: rumor.created_at,
       protocol: "nip17",
     });
     this.pumpQueue();
@@ -371,6 +375,7 @@ export class AskNostrBot {
         senderPubkey: event.pubkey.toLowerCase(),
         content,
         replyToEventId: event.id,
+        createdAt: event.created_at,
         protocol: "nip04",
       });
       this.pumpQueue();
@@ -408,7 +413,7 @@ export class AskNostrBot {
   private async handlePrivateMessage(
     item: Extract<WorkItem, { channel: "private" }>,
   ): Promise<void> {
-    const { event, senderPubkey: pubkey, content, replyToEventId, protocol } = item;
+    const { event, senderPubkey: pubkey, content, replyToEventId, createdAt, protocol } = item;
     if (this.config.nostr.blockedPubkeys.has(pubkey)) return;
     if (this.config.nostr.allowedPubkeys.size > 0 && !this.config.nostr.allowedPubkeys.has(pubkey)) {
       return;
@@ -423,69 +428,247 @@ export class AskNostrBot {
       return;
     }
 
-    const recentCount = this.store.countRecentRepliesForPubkey(pubkey, nowSec - 60);
-    if (recentCount >= this.config.nostr.rateLimitPerMinute) {
-      this.store.markSkipped(event.id, "rate_limited");
-      return;
-    }
+    let chargedSats = 0;
+    let responseSent = false;
+    try {
+      const recentCount = this.store.countRecentRepliesForPubkey(pubkey, nowSec - 60);
+      if (recentCount >= this.config.nostr.rateLimitPerMinute) {
+        this.store.markSkipped(event.id, "rate_limited");
+        return;
+      }
 
-    this.store.upsertUser(pubkey, nowSec);
-    const command = parsePrivateBotCommand(content);
-    const selectedModel = this.store.getUserModel(pubkey);
-    const configuredModel = selectedModel
+      this.store.upsertUser(pubkey, nowSec);
+      const command = parsePrivateBotCommand(content);
+      const { activeModel } = this.resolveUserModel(pubkey);
+      let response: string;
+      let answer: Awaited<ReturnType<AgentRouter["answer"]>> | undefined;
+      let isAiRequest = false;
+      if (command?.kind === "help") {
+        response = formatCommandHelp(true, this.config.agent.availableModels);
+      } else if (command?.kind === "status") {
+        response = formatUserStats(
+          this.store.getUserRequestStats(pubkey),
+          this.getAccountBalanceLabel(pubkey),
+        );
+      } else if (command?.kind === "transparency") {
+        response = formatZapTransparency(
+          this.store.getZapTransparencyStats(),
+          this.zapReceiptPubkey,
+        );
+      } else if (command?.kind === "models") {
+        response = formatModels(this.config.agent.availableModels, activeModel);
+      } else if (command?.kind === "config") {
+         response = `Current model: ${activeModel ? `${activeModel.label} — ${activeModel.priceSats} sats` : this.config.agent.model}.\nUse /models, then /config/model N to change it.`;
+      } else if (command?.kind === "config_model") {
+        const model = this.config.agent.availableModels[command.index - 1];
+        if (!model) {
+           response = `Invalid number. Choose an index from 1 to ${this.config.agent.availableModels.length} using /models.`;
+        } else {
+          this.store.setUserModel(pubkey, model.provider, model.model, nowSec);
+           response = `Model updated: ${model.label} — ${model.priceSats} sats.`;
+        }
+      } else if (command?.kind === "unknown") {
+        response = formatUnknownCommand(command.name, true, this.config.agent.availableModels);
+      } else {
+        const question = content.trim();
+        if (!question) {
+          response = "Send a question to chat with the AI, or use /help for commands.";
+        } else {
+          isAiRequest = true;
+          const prompt = buildPrivateMessagePrompt(
+            question,
+            pubkey,
+            replyToEventId,
+            createdAt,
+          );
+          const result = await this.answerWithModelBilling(
+            pubkey,
+            event.id,
+            prompt,
+            nowSec,
+            "private",
+          );
+          response = result.responseContent;
+          answer = result.answer;
+          chargedSats = result.chargedSats;
+        }
+      }
+
+      const sent = await this.sendPrivateMessage(pubkey, response, replyToEventId, protocol);
+      if (!sent) {
+        if (chargedSats > 0) {
+          this.refundChargedRequest(pubkey, event.id, chargedSats, nowSec);
+          chargedSats = 0;
+        }
+        this.store.markFailed(event.id, `No compatible private-message relays available for ${protocol} response`);
+        return;
+      }
+
+      responseSent = true;
+      const finalCostSats = chargedSats;
+      this.store.markReplied(event.id, sent.recipientEventId, {
+        pubkey,
+        provider: answer?.provider,
+        model: answer?.model,
+        latencyMs: answer?.latencyMs,
+        costSats: finalCostSats,
+        nowSec,
+      });
+      chargedSats = 0;
+      logger.info(isAiRequest ? "Completed private message" : "Completed private command", {
+        protocol,
+        eventId: event.id,
+        author: nip19.npubEncode(pubkey),
+        command: command?.kind ?? (isAiRequest ? "chat" : "empty"),
+        provider: answer?.provider,
+        model: answer?.model,
+        latencyMs: answer?.latencyMs,
+        costSats: finalCostSats,
+      });
+    } catch (err) {
+      if (chargedSats > 0) {
+        this.refundChargedRequest(pubkey, event.id, chargedSats, nowSec);
+        chargedSats = 0;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      this.store.markFailed(event.id, msg);
+      logger.error("Failed to process private message", {
+        eventId: event.id,
+        error: msg,
+      });
+      if (!responseSent) {
+        await this.sendPrivateFailureNotice(pubkey, replyToEventId, protocol);
+      }
+    }
+  }
+
+  private resolveUserModel(pubkey: string): {
+    activeModel?: AvailableModel;
+    selectedOverride?: { provider: AgentProviderName; model: string };
+  } {
+    const preference = this.store.getUserModel(pubkey);
+    const selectedModel = preference
       ? this.config.agent.availableModels.find(
-          (model) => model.provider === selectedModel.provider && model.model === selectedModel.model,
+          (model) => model.provider === preference.provider && model.model === preference.model,
         )
       : undefined;
-    const activeModel = configuredModel ?? this.config.agent.availableModels[0];
-    let response: string;
-    if (command?.kind === "help") {
-      response = formatCommandHelp(true, this.config.agent.availableModels);
-    } else if (command?.kind === "status") {
-      response = formatUserStats(
-        this.store.getUserRequestStats(pubkey),
-        this.getAccountBalanceLabel(pubkey),
+    return {
+      activeModel: selectedModel ?? this.config.agent.availableModels[0],
+      selectedOverride: selectedModel
+        ? { provider: selectedModel.provider, model: selectedModel.model }
+        : undefined,
+    };
+  }
+
+  private refundChargedRequest(pubkey: string, eventId: string, sats: number, nowSec: number): void {
+    try {
+      this.store.refundRequest(pubkey, eventId, sats, nowSec);
+    } catch (refundErr) {
+      logger.error("Could not refund failed paid request", {
+        eventId,
+        error: refundErr instanceof Error ? refundErr.message : String(refundErr),
+      });
+    }
+  }
+
+  private async sendPrivateFailureNotice(
+    pubkey: string,
+    replyToEventId: string,
+    protocol: "nip17" | "nip04",
+  ): Promise<void> {
+    try {
+      const sent = await this.sendPrivateMessage(
+        pubkey,
+        GENERIC_FAILURE_RESPONSE,
+        replyToEventId,
+        protocol,
       );
-    } else if (command?.kind === "transparency") {
-      response = formatZapTransparency(
-        this.store.getZapTransparencyStats(),
-        this.zapReceiptPubkey,
-      );
-    } else if (command?.kind === "models") {
-      response = formatModels(this.config.agent.availableModels, activeModel);
-    } else if (command?.kind === "config") {
-       response = `Current model: ${activeModel ? `${activeModel.label} — ${activeModel.priceSats} sats` : this.config.agent.model}.\nUse /models, then /config/model N to change it.`;
-    } else if (command?.kind === "config_model") {
-      const model = this.config.agent.availableModels[command.index - 1];
-      if (!model) {
-         response = `Invalid number. Choose an index from 1 to ${this.config.agent.availableModels.length} using /models.`;
-      } else {
-        this.store.setUserModel(pubkey, model.provider, model.model, nowSec);
-         response = `Model updated: ${model.label} — ${model.priceSats} sats.`;
+      if (!sent) {
+        logger.warn("Could not send private failure notice", {
+          recipient: nip19.npubEncode(pubkey),
+          protocol,
+        });
       }
-    } else if (command?.kind === "unknown") {
-      response = formatUnknownCommand(command.name, true, this.config.agent.availableModels);
-    } else {
-       response = "Private messages currently support commands only. Try /help.";
+    } catch (noticeErr) {
+      logger.warn("Could not send private failure notice", {
+        recipient: nip19.npubEncode(pubkey),
+        protocol,
+        error: noticeErr instanceof Error ? noticeErr.message : String(noticeErr),
+      });
     }
+  }
 
-    const sent = await this.sendPrivateMessage(pubkey, response, replyToEventId, protocol);
-    if (!sent) {
-      this.store.markFailed(event.id, `No compatible private-message relays available for ${protocol} response`);
-      return;
+  private async sendPublicFailureNotice(
+    event: Event,
+    rootEvent: Event | undefined,
+    nowSec: number,
+  ): Promise<void> {
+    if (this.config.nostr.dryRun) return;
+    try {
+      const failureReply = buildSignedReply({
+        triggerEvent: event,
+        replyContent: GENERIC_FAILURE_RESPONSE,
+        botPubkey: this.config.nostr.pubkey,
+        secretKey: this.config.nostr.secretKey,
+        rootEvent,
+        defaultRelayHint: this.writeRelays[0] ?? this.config.nostr.relays[0] ?? "",
+      });
+      const userInboxRelays = this.config.nostr.outboxNip65Delivery
+        ? await this.threads.fetchUserInboxRelays(event.pubkey)
+        : [];
+      const targetRelays = mergeRelays(this.writeRelays, userInboxRelays);
+      const outcomes = await Promise.allSettled(this.pool.publish(targetRelays, failureReply));
+      const succeeded = outcomes.filter((outcome) => outcome.status === "fulfilled").length;
+      if (succeeded === 0) {
+        logger.warn("Could not publish failure reply to any relay", {
+          eventId: event.id,
+          replyId: failureReply.id,
+        });
+        return;
+      }
+      logger.info("Published failure reply", {
+        inReplyTo: event.id,
+        replyId: failureReply.id,
+        relaysAccepted: `${succeeded}/${targetRelays.length}`,
+      });
+    } catch (noticeErr) {
+      logger.warn("Could not publish failure reply", {
+        eventId: event.id,
+        error: noticeErr instanceof Error ? noticeErr.message : String(noticeErr),
+      });
     }
+  }
 
-    this.store.markReplied(event.id, sent.recipientEventId, {
-      pubkey,
-      costSats: 0,
-      nowSec,
-    });
-    logger.info("Completed private command", {
-      protocol,
-      eventId: event.id,
-      author: nip19.npubEncode(pubkey),
-      command: command?.kind ?? "unsupported",
-    });
+  private async answerWithModelBilling(
+    pubkey: string,
+    eventId: string,
+    prompt: string,
+    nowSec: number,
+    channel: "public" | "private",
+  ): Promise<{
+    responseContent: string;
+    answer?: Awaited<ReturnType<AgentRouter["answer"]>>;
+    chargedSats: number;
+  }> {
+    const { activeModel, selectedOverride } = this.resolveUserModel(pubkey);
+    const priceSats = activeModel?.priceSats ?? 0;
+    if (priceSats > 0 && !this.config.billing.freeAccessPubkeys.has(pubkey)) {
+      if (!this.store.debitForRequest(pubkey, eventId, priceSats, nowSec)) {
+        return {
+          responseContent: `Insufficient credits. Price for this model: ${priceSats} sats. Check /status${channel === "public" ? " in a DM" : ""}.`,
+          chargedSats: 0,
+        };
+      }
+      try {
+        const answer = await this.agent.answer(prompt, selectedOverride);
+        return { responseContent: answer.text, answer, chargedSats: priceSats };
+      } catch (err) {
+        this.refundChargedRequest(pubkey, eventId, priceSats, nowSec);
+        throw err;
+      }
+    }
+    const answer = await this.agent.answer(prompt, selectedOverride);
+    return { responseContent: answer.text, answer, chargedSats: 0 };
   }
 
   private getAccountBalanceLabel(pubkey: string): string {
@@ -604,6 +787,8 @@ export class AskNostrBot {
     }
 
     let chargedSats = 0;
+    let replyPublished = false;
+    let rootEvent: Event | undefined;
     try {
       let parentEvent: Event | undefined;
       if (parentPtr) {
@@ -655,7 +840,6 @@ export class AskNostrBot {
       );
       let responseContent: string;
       let answer: Awaited<ReturnType<AgentRouter["answer"]>> | undefined;
-      let rootEvent: Event | undefined;
 
       logger.info("Processing Nostr mention", {
         eventId: event.id,
@@ -688,28 +872,16 @@ export class AskNostrBot {
           this.config.nostr.pubkey,
           this.config.nostr.aliases,
         );
-        const preference = this.store.getUserModel(event.pubkey);
-        const selectedModel = preference
-          ? this.config.agent.availableModels.find(
-              (model) => model.provider === preference.provider && model.model === preference.model,
-            )
-          : undefined;
-        const selected = selectedModel
-          ? { provider: selectedModel.provider, model: selectedModel.model }
-          : undefined;
-        const priceSats = selectedModel?.priceSats ?? this.config.agent.availableModels[0]?.priceSats ?? 0;
-        if (priceSats > 0 && !this.config.billing.freeAccessPubkeys.has(event.pubkey)) {
-          if (!this.store.debitForRequest(event.pubkey, event.id, priceSats, nowSec)) {
-             responseContent = `Insufficient credits. Price for this model: ${priceSats} sats. Check /status in a DM.`;
-          } else {
-            chargedSats = priceSats;
-            answer = await this.agent.answer(contextPrompt, selected);
-            responseContent = answer.text;
-          }
-        } else {
-          answer = await this.agent.answer(contextPrompt, selected);
-          responseContent = answer.text;
-        }
+        const result = await this.answerWithModelBilling(
+          event.pubkey,
+          event.id,
+          contextPrompt,
+          nowSec,
+          "public",
+        );
+        responseContent = result.responseContent;
+        answer = result.answer;
+        chargedSats = result.chargedSats;
       }
 
       const signedReply = buildSignedReply({
@@ -761,6 +933,7 @@ export class AskNostrBot {
         throw new Error(`Failed to publish reply to any relay: ${errors.join("; ")}`);
       }
 
+      replyPublished = true;
       this.store.markReplied(event.id, signedReply.id, {
         pubkey: event.pubkey,
         provider: answer?.provider,
@@ -804,14 +977,8 @@ export class AskNostrBot {
       }
     } catch (err) {
       if (chargedSats > 0) {
-        try {
-          this.store.refundRequest(event.pubkey, event.id, chargedSats, nowSec);
-        } catch (refundErr) {
-          logger.error("Could not refund failed paid request", {
-            eventId: event.id,
-            error: refundErr instanceof Error ? refundErr.message : String(refundErr),
-          });
-        }
+        this.refundChargedRequest(event.pubkey, event.id, chargedSats, nowSec);
+        chargedSats = 0;
       }
       const msg = err instanceof Error ? err.message : String(err);
       this.store.markFailed(event.id, msg);
@@ -819,6 +986,9 @@ export class AskNostrBot {
         eventId: event.id,
         error: msg,
       });
+      if (!replyPublished) {
+        await this.sendPublicFailureNotice(event, rootEvent, nowSec);
+      }
     }
   }
 

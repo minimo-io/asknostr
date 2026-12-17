@@ -2,7 +2,7 @@
 
 A self-hosted, `@grok`-style Nostr AI responder daemon built with **Bun**, **TypeScript**, and **`nostr-tools`**, configured **100% via environment variables** across **OpenCode**, **Ollama**, **Codex**, and any **OpenAI-compatible** endpoint.
 
-Plug a Nostr identity (`NOSTR_SECRET_KEY`) into `.env`, choose your agent engine (`AGENT_PROVIDER`) and ordered model list (`AGENT_AVAILABLE_MODELS`, comma-separated `model:priceSats` entries with the first model as default), and summon the bot inside a Nostr thread. The example configuration defaults to OpenCode's `opencode/deepseek-v4.1-flash-free` (0 sats) and includes `opencode/big-pickle` as a selectable paid model (100 sats); model availability, access, and usage terms can change, so verify them before running. `asknostr` walks up the `NIP-10` parent chain, resolves quoted notes (`q` tags and `nostr:nevent1...` / `nostr:note1...`) and participant `kind:0` profiles, builds a structured XML thread prompt, and publishes a signed `NIP-10` child note directly under the user's mention (delivering to both the bot's relays and the user's `NIP-65` inbox relays).
+Plug a Nostr identity (`NOSTR_SECRET_KEY`) into `.env`, choose your agent engine (`AGENT_PROVIDER`) and ordered model list (`AGENT_AVAILABLE_MODELS`, comma-separated `model:priceSats` entries with the first model as default), and summon the bot inside a Nostr thread. The example configuration defaults to OpenCode's `opencode/big-pickle` (0 sats) and includes `opencode/deepseek-v4.1-flash-free` as a selectable paid model (100 sats); model availability, access, and usage terms can change, so verify them before running. `asknostr` walks up the `NIP-10` parent chain, resolves quoted notes (`q` tags and `nostr:nevent1...` / `nostr:note1...`) and participant `kind:0` profiles, builds a structured XML thread prompt, and publishes a signed `NIP-10` child note directly under the user's mention (delivering to both the bot's relays and the user's `NIP-65` inbox relays).
 
 ## Key Capabilities
 
@@ -15,7 +15,7 @@ Plug a Nostr identity (`NOSTR_SECRET_KEY`) into `.env`, choose your agent engine
 
 ## Bot Behavior
 
-The bot replies to explicit mentions and direct replies to its own notes. Replies are public, use thread context, and may be incorrect. Each model has its own sat price; models priced at 0 are free. The bot's `/help` command is the source of truth for currently available commands; see [the local user guide](docs/GUIDE.md) as a quick reference.
+The bot replies to explicit mentions and direct replies to its own notes in public threads, and answers direct private messages (NIP-17 and legacy NIP-04) without requiring a mention or command. Public replies use thread context; direct private messages without a command are sent to the selected model. Answers may be incorrect. Each model has its own sat price; models priced at 0 are free, and paid models require sufficient credits unless the sender is in `FREE_ACCESS_PUBKEYS`. When inference fails, the bot sends a generic error response in the same channel without charging the request; internal error details remain in logs. If reply publication itself fails, no response can be delivered. The bot's `/help` command is the source of truth for currently available commands; see [the local user guide](docs/GUIDE.md) as a quick reference.
 
 ## Prerequisites
 
@@ -56,7 +56,7 @@ bun run stats
 ## Running Online 24/7
 
 - **macOS (`launchd`)**: First edit the absolute paths in `deploy/com.minimo.asknostr.plist.example` for your account and installation. Create its log/database directory with `mkdir -p data`, copy the edited file to `~/Library/LaunchAgents/com.minimo.asknostr.plist`, then load it with `launchctl load -w ~/Library/LaunchAgents/com.minimo.asknostr.plist`. Keep `.env` readable only by the service account.
-- **Linux/VPS (`Docker`)**: `docker compose` loads `.env`, the same provider/model configuration as local execution. The image includes the OpenCode CLI; for `AGENT_PROVIDER=opencode`, set `AGENT_AVAILABLE_MODELS` there (for example, `opencode/deepseek-v4.1-flash-free:0,opencode/big-pickle:100`) and run `docker compose up -d --build`.
+- **Linux/VPS (`Docker`)**: `docker compose` loads `.env`, the same provider/model configuration as local execution. The image includes the OpenCode CLI; for `AGENT_PROVIDER=opencode`, set `AGENT_AVAILABLE_MODELS` there (for example, `opencode/big-pickle:0,opencode/deepseek-v4.1-flash-free:100`) and run `docker compose up -d --build`.
 - **Standalone Binary**: `bun run build:binary` -> `./dist/asknostr start`. Configure `.env` and verify the chosen provider with `bun run doctor` before starting.
 
 Both modes use the same canonical directory: `ASKNOSTR_DATA_DIR` (default `./data`). Docker bind-mounts that host directory at `/app/data`; the local process stores `asknostr.db` in the configured directory. Stop one mode cleanly before starting the other. An application lock beside the database prevents a second asknostr bot from starting against the same file; if a crash leaves a stale lock, verify no bot is running before removing the lock file. Do not run two instances with the same bot key.

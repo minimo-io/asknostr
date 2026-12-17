@@ -46,7 +46,8 @@ import {
   parseNip17RelayList,
   resolveBotRelaySet,
 } from "../src/nostr/thread.ts";
-import { buildThreadContextPrompt } from "../src/prompt.ts";
+import { AskNostrBot } from "../src/nostr/bot.ts";
+import { buildPrivateMessagePrompt, buildThreadContextPrompt } from "../src/prompt.ts";
 import { BotStore, createStartupBackup } from "../src/store.ts";
 import {
   BOT_COMMANDS,
@@ -531,6 +532,326 @@ describe("env configuration & key parsing", () => {
     );
     expect(cfg.billing.freeAccessPubkeys).toEqual(new Set([user.pk]));
     expect(loadConfig({}, { requireNostrKey: false }).billing.freeAccessPubkeys.size).toBe(0);
+  });
+});
+
+describe("AI message chat and failure notices", () => {
+  function createBot(overrides: Record<string, string> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "asknostr-dm-test-"));
+    const botKeys = makeKeypair();
+    const user = makeKeypair();
+    const config = loadConfig({
+      NOSTR_SECRET_KEY: botKeys.nsec,
+      ASKNOSTR_DATA_DIR: dir,
+      AGENT_PROVIDER: "openai",
+      AGENT_AVAILABLE_MODELS: "test-free:0,test-paid:100",
+      RATE_LIMIT_PER_MINUTE: "20",
+      ...overrides,
+    });
+    const bot = new AskNostrBot(config);
+    const store = (bot as any).store as BotStore;
+    const agentCalls: Array<{
+      prompt: string;
+      override?: { provider: string; model: string };
+    }> = [];
+    const sent: Array<{
+      recipient: string;
+      content: string;
+      replyToEventId?: string;
+      protocol?: string;
+    }> = [];
+    const published: Event[] = [];
+    let deliverReply = true;
+    let agentError: Error | undefined;
+
+    (bot as any).agent.answer = async (
+      prompt: string,
+      override?: { provider: string; model: string },
+    ) => {
+      agentCalls.push({ prompt, override });
+      if (agentError) throw agentError;
+      return {
+        text: "Private answer",
+        provider: "openai",
+        model: override?.model ?? "test-free",
+        latencyMs: 12,
+      };
+    };
+    (bot as any).pool.publish = (_relays: string[], event: Event) => {
+      published.push(event);
+      return [Promise.resolve("ok")];
+    };
+    (bot as any).sendPrivateMessage = async (
+      recipient: string,
+      content: string,
+      replyToEventId?: string,
+      protocol?: string,
+    ) => {
+      sent.push({ recipient, content, replyToEventId, protocol });
+      return deliverReply ? { recipientEventId: `reply-${sent.length}` } : undefined;
+    };
+
+    async function sendDm(content: string, createdAt = 1_700_000_000) {
+      const event = finalizeEvent(
+        {
+          kind: 4,
+          created_at: createdAt,
+          tags: [["p", botKeys.pk]],
+          content: nip04.encrypt(user.sk, botKeys.pk, content),
+        },
+        user.sk,
+      );
+      await (bot as any).handlePrivateMessage({
+        channel: "private",
+        event,
+        senderPubkey: user.pk,
+        content,
+        replyToEventId: event.id,
+        createdAt: event.created_at,
+        protocol: "nip04",
+      });
+      return event;
+    }
+
+    function requestRow(eventId: string) {
+      return (store as any).db
+        .query(
+          "SELECT status, provider, model, cost_sats, reply_event_id, reason FROM requests WHERE event_id = ?",
+        )
+        .get(eventId);
+    }
+
+    function ledgerRows() {
+      return (store as any).db
+        .query("SELECT delta_sats, kind, ref_event_id FROM credit_ledger ORDER BY id")
+        .all();
+    }
+
+    return {
+      bot,
+      botKeys,
+      user,
+      store,
+      agentCalls,
+      sent,
+      published,
+      sendDm,
+      requestRow,
+      ledgerRows,
+      setReplyDelivery(value: boolean) {
+        deliverReply = value;
+      },
+      setAgentError(value: Error | undefined) {
+        agentError = value;
+      },
+      async cleanup() {
+        await bot.stop();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("answers a direct message without a command using the free model", async () => {
+    const ctx = createBot();
+    try {
+      const event = await ctx.sendDm("  Hello privately  ");
+      expect(ctx.agentCalls).toHaveLength(1);
+      expect(ctx.agentCalls[0]!.override).toBeUndefined();
+      expect(ctx.agentCalls[0]!.prompt).toContain('channel="private"');
+      expect(ctx.agentCalls[0]!.prompt).toContain("Hello privately");
+      expect(ctx.agentCalls[0]!.prompt).not.toContain("  Hello privately  ");
+      expect(ctx.agentCalls[0]!.prompt).toContain("2023-11-14T22:13:20.000Z");
+      expect(ctx.sent).toHaveLength(1);
+      expect(ctx.sent[0]).toMatchObject({
+        recipient: ctx.user.pk,
+        content: "Private answer",
+        replyToEventId: event.id,
+        protocol: "nip04",
+      });
+      expect(ctx.requestRow(event.id)).toMatchObject({
+        status: "replied",
+        provider: "openai",
+        model: "test-free",
+        cost_sats: 0,
+        reply_event_id: "reply-1",
+      });
+      expect(ctx.store.getUserBalanceSats(ctx.user.pk)).toBe(0);
+      expect(ctx.ledgerRows()).toEqual([]);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("charges the selected paid model for a direct message", async () => {
+    const ctx = createBot();
+    try {
+      ctx.store.setUserModel(ctx.user.pk, "openai", "test-paid");
+      expect(
+        ctx.store.creditZapTopup({
+          pubkey: ctx.user.pk,
+          sats: 150,
+          zapReceiptId: "zap-dm-paid",
+        }),
+      ).toBe(true);
+      const event = await ctx.sendDm("Answer this paid question");
+      expect(ctx.agentCalls).toHaveLength(1);
+      expect(ctx.agentCalls[0]!.override).toEqual({ provider: "openai", model: "test-paid" });
+      expect(ctx.sent[0]?.content).toBe("Private answer");
+      expect(ctx.requestRow(event.id)).toMatchObject({
+        status: "replied",
+        provider: "openai",
+        model: "test-paid",
+        cost_sats: 100,
+      });
+      expect(ctx.store.getUserBalanceSats(ctx.user.pk)).toBe(50);
+      expect(ctx.ledgerRows()).toEqual([
+        { delta_sats: 150, kind: "zap_topup", ref_event_id: "zap-dm-paid" },
+        { delta_sats: -100, kind: "query_charge", ref_event_id: `charge:${event.id}` },
+      ]);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("does not invoke a paid model without enough credits", async () => {
+    const ctx = createBot();
+    try {
+      ctx.store.setUserModel(ctx.user.pk, "openai", "test-paid");
+      const event = await ctx.sendDm("Can I ask with no balance?");
+      expect(ctx.agentCalls).toHaveLength(0);
+      expect(ctx.sent).toHaveLength(1);
+      expect(ctx.sent[0]?.content).toBe(
+        "Insufficient credits. Price for this model: 100 sats. Check /status.",
+      );
+      expect(ctx.requestRow(event.id)).toMatchObject({
+        status: "replied",
+        provider: null,
+        model: null,
+        cost_sats: 0,
+      });
+      expect(ctx.store.getUserBalanceSats(ctx.user.pk)).toBe(0);
+      expect(ctx.ledgerRows()).toEqual([]);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("refunds a paid direct message when no private reply can be published", async () => {
+    const ctx = createBot();
+    try {
+      ctx.store.setUserModel(ctx.user.pk, "openai", "test-paid");
+      ctx.store.creditZapTopup({
+        pubkey: ctx.user.pk,
+        sats: 100,
+        zapReceiptId: "zap-dm-refund",
+      });
+      ctx.setReplyDelivery(false);
+      const event = await ctx.sendDm("This reply will fail");
+      expect(ctx.agentCalls).toHaveLength(1);
+      expect(ctx.requestRow(event.id)).toMatchObject({
+        status: "failed",
+        reason: "No compatible private-message relays available for nip04 response",
+      });
+      expect(ctx.store.getUserBalanceSats(ctx.user.pk)).toBe(100);
+      expect(ctx.ledgerRows()).toEqual([
+        { delta_sats: 100, kind: "zap_topup", ref_event_id: "zap-dm-refund" },
+        { delta_sats: -100, kind: "query_charge", ref_event_id: `charge:${event.id}` },
+        { delta_sats: 100, kind: "admin_adjust", ref_event_id: `refund:${event.id}` },
+      ]);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("sends a generic failure notice and refunds when private inference fails", async () => {
+    const ctx = createBot();
+    try {
+      ctx.store.setUserModel(ctx.user.pk, "openai", "test-paid");
+      ctx.store.creditZapTopup({
+        pubkey: ctx.user.pk,
+        sats: 150,
+        zapReceiptId: "zap-dm-error",
+      });
+      ctx.setAgentError(new Error("provider.free-limit HTTP 429 secret-internal-detail"));
+      const event = await ctx.sendDm("This inference will fail");
+      expect(ctx.agentCalls).toHaveLength(1);
+      expect(ctx.sent).toHaveLength(1);
+      expect(ctx.sent[0]).toMatchObject({
+        recipient: ctx.user.pk,
+        content: "I couldn't process this request right now. Please try again later.",
+        replyToEventId: event.id,
+        protocol: "nip04",
+      });
+      expect(ctx.sent[0]?.content).not.toContain("429");
+      expect(ctx.requestRow(event.id)).toMatchObject({
+        status: "failed",
+        cost_sats: 0,
+        provider: null,
+        model: null,
+      });
+      expect(ctx.requestRow(event.id).reason).toContain("provider.free-limit");
+      expect(ctx.store.getUserBalanceSats(ctx.user.pk)).toBe(150);
+      expect(ctx.ledgerRows()).toEqual([
+        { delta_sats: 150, kind: "zap_topup", ref_event_id: "zap-dm-error" },
+        { delta_sats: -100, kind: "query_charge", ref_event_id: `charge:${event.id}` },
+        { delta_sats: 100, kind: "admin_adjust", ref_event_id: `refund:${event.id}` },
+      ]);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("sends a generic failure reply for a public mention when inference fails", async () => {
+    const ctx = createBot();
+    try {
+      ctx.setAgentError(new Error("provider.free-limit HTTP 429 secret-internal-detail"));
+      (ctx.bot as any).threads.reconstruct = async (event: Event) => ({
+        rootEvent: undefined,
+        parentEvent: undefined,
+        ancestors: [],
+        quotedEvents: [],
+        triggerEvent: event,
+        profiles: new Map(),
+      });
+      (ctx.bot as any).threads.fetchUserInboxRelays = async () => [];
+      const event = finalizeEvent(
+        {
+          kind: 1,
+          created_at: 1_700_000_100,
+          tags: [["p", ctx.botKeys.pk]],
+          content: `nostr:${ctx.botKeys.npub} Please answer this`,
+        },
+        ctx.user.sk,
+      );
+      await ctx.bot.handleEvent(event);
+      expect(ctx.agentCalls).toHaveLength(1);
+      expect(ctx.published).toHaveLength(1);
+      const reply = ctx.published[0]!;
+      expect(reply.pubkey).toBe(ctx.botKeys.pk);
+      expect(reply.content).toBe(
+        "I couldn't process this request right now. Please try again later.",
+      );
+      expect(reply.content).not.toContain("429");
+      expect(verifyEvent(reply)).toBe(true);
+      expect(reply.tags.some((tag) => tag[0] === "e" && tag[1] === event.id)).toBe(true);
+      expect(ctx.requestRow(event.id)).toMatchObject({
+        status: "failed",
+        cost_sats: 0,
+        provider: null,
+        model: null,
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test("formats a private-message prompt with message metadata", () => {
+    const user = makeKeypair();
+    const prompt = buildPrivateMessagePrompt("  Status?  ", user.pk, "0123456789abcdef", 1_700_000_000);
+    expect(prompt).toContain('channel="private"');
+    expect(prompt).toContain('id="0123456789ab"');
+    expect(prompt).toContain("2023-11-14T22:13:20.000Z");
+    expect(prompt).toContain("\nStatus?\n</user_summon>");
   });
 });
 

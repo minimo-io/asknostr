@@ -1,6 +1,6 @@
 {
   "name": "asknostr",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Self-hosted Grok-style Nostr AI responder powered by OpenCode and Ollama",
   "type": "module",
   "bin": {

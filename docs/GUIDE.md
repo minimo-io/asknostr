@@ -1,6 +1,6 @@
 # User Guide
 
-Mention asknostr in a new note or reply and ask your question. You can also reply to one of the bot's notes to continue a conversation. Private messages are supported through NIP-17 and legacy NIP-04; replies use the same protocol as the incoming message.
+Mention asknostr in a new note or reply and ask your question. You can also reply to one of the bot's notes to continue a conversation. You can send a private message directly without a command or mention and receive a private AI answer. Private messages are supported through NIP-17 and legacy NIP-04; replies use the same protocol as the incoming message.
 
 asknostr can explain a note, summarize a thread, or analyze a claim using the available context. It replies publicly in the language of your question.
 
@@ -27,6 +27,6 @@ The first line of help summarizes the configured AI answer prices: free, a fixed
 
 The `/transparency` command reports recorded NIP-57 Zap receipts signed by the provider key announced in the bot profile's LNURL metadata, after signature and amount validation. Receipts are provider-signed statements, and relays may not retain the complete history.
 
-Public results appear in the thread, and asknostr attempts to send a private completion receipt. For DMs, the private response is the result. asknostr automatically publishes its NIP-17 relay list (`kind:10050`) if one does not exist. Legacy NIP-04 replies are sent through the same protocol.
+Public results appear in the thread, and asknostr attempts to send a private completion receipt. For DMs, the private response is the result. Direct messages without a command are treated as AI questions under the same model selection and pricing rules as public mentions; commands are handled separately and remain free. If inference fails, asknostr sends a generic error response in the same channel without charging the request; internal provider errors are only logged. If reply publication itself fails, no message can be delivered. asknostr automatically publishes its NIP-17 relay list (`kind:10050`) if one does not exist. Legacy NIP-04 replies are sent through the same protocol.
 
 Selectable models are the administrator's comma-separated `AGENT_AVAILABLE_MODELS` list of `model:priceSats` entries; its first model is the default, each model's price is charged per AI answer, and a price of 0 means that model is free. A user's `provider/model` preference is stored per pubkey and revalidated against that list for each request. Allowlisted free accounts are not charged. Credits are added only once for verified NIP-57 receipts with whole-sat amounts. Fractional-sat receipts are counted for transparency but are not rounded into credits. A NIP-57 receipt is a signed provider statement, not independent proof of payment.
