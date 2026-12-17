@@ -60,6 +60,8 @@ export class AgentRouter {
           model,
           allowWeb: this.cfg.allowWeb,
           cfg: this.cfg.opencode,
+          ollamaBaseUrl: this.cfg.ollama.baseUrl,
+          instructions: this.cfg.opencode.instructions,
         });
       case "ollama":
         return new OllamaProvider({

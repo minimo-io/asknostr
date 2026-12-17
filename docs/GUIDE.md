@@ -1,5 +1,23 @@
 # User Guide
 
+## Private system prompt
+
+The runtime system prompt is private configuration, not a repository example. Create `private/system-prompt.md` before starting asknostr and write your own assistant instructions there. Include the response language, tone, answer length, task behavior, and safety boundaries your deployment needs. Do not paste secrets such as Nostr keys or provider credentials into the prompt.
+
+The repository ignores `private/`. Docker mounts this directory read-only at `/app/private`; local runs read the same file from the repository. Set `AGENT_SYSTEM_PROMPT_FILE=./private/system-prompt.md` in `.env`. Keep the file private and never commit it. The bot sends its contents to the selected model provider with each request, so this protects it from Git exposure, not from that provider.
+
+For a private file, create the directory and file, then restrict permissions:
+
+```sh
+mkdir -p private
+${EDITOR:-vi} private/system-prompt.md
+chmod 600 private/system-prompt.md
+```
+
+## Web search
+
+With `AGENT_ALLOW_WEB=true`, OpenCode exposes only its built-in `websearch` tool; shell, filesystem, MCP, and other tools remain denied. Search uses OpenCode's TinyFish provider in keyless mode unless `TINYFISH_API_KEY` is configured. Search queries are sent to TinyFish; set `AGENT_ALLOW_WEB=false` to disable search. Models must support tool calling to use it.
+
 Mention asknostr in a new note or reply and ask your question. You can also reply to one of the bot's notes to continue a conversation. You can send a private message directly without a command or mention and receive a private AI answer. Private messages are supported through NIP-17 and legacy NIP-04; replies use the same protocol as the incoming message.
 
 asknostr can explain a note, summarize a thread, or analyze a claim using the available context. It replies publicly in the language of your question.
@@ -29,4 +47,4 @@ The `/transparency` command reports recorded NIP-57 Zap receipts signed by the p
 
 Public results appear in the thread, and asknostr attempts to send a private completion receipt. For DMs, the private response is the result. Direct messages without a command are treated as AI questions under the same model selection and pricing rules as public mentions; commands are handled separately and remain free. If inference fails, asknostr sends a generic error response in the same channel without charging the request; internal provider errors are only logged. If reply publication itself fails, no message can be delivered. asknostr automatically publishes its NIP-17 relay list (`kind:10050`) if one does not exist. Legacy NIP-04 replies are sent through the same protocol.
 
-Selectable models are the administrator's comma-separated `AGENT_AVAILABLE_MODELS` list of `model:priceSats` entries; its first model is the default, each model's price is charged per AI answer, and a price of 0 means that model is free. A user's `provider/model` preference is stored per pubkey and revalidated against that list for each request. Allowlisted free accounts are not charged. Credits are added only once for verified NIP-57 receipts with whole-sat amounts. Fractional-sat receipts are counted for transparency but are not rounded into credits. A NIP-57 receipt is a signed provider statement, not independent proof of payment.
+Selectable models are the administrator's comma-separated `AGENT_AVAILABLE_MODELS` list of `model:priceSats` entries; its first model is the default, each model's price is charged per AI answer, and a price of 0 means that model is free. Models provided by OpenCode include `opencode/<model>` entries and local Ollama models exposed through OpenCode as `ollama/<model>`. If the administrator sets an `AGENT_MODEL_LABELS` display name, `/models` and `/config` show that name while the underlying model ID remains unchanged. A user's `provider/model` preference is stored per pubkey and revalidated against that list for each request. Allowlisted free accounts are not charged. Credits are added only once for verified NIP-57 receipts with whole-sat amounts. Fractional-sat receipts are counted for transparency but are not rounded into credits. A NIP-57 receipt is a signed provider statement, not independent proof of payment.

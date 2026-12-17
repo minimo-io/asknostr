@@ -55,6 +55,14 @@ type WorkItem =
       protocol: "nip17" | "nip04";
     };
 
+export function selectRunnableWorkItemIndex(
+  localQueue: boolean[],
+  activeLocalRequests: number,
+  maxLocalRequests: number,
+): number {
+  return localQueue.findIndex((isLocal) => !isLocal || activeLocalRequests < maxLocalRequests);
+}
+
 export class AskNostrBot {
   private readonly config: AppConfig;
   private readonly store: BotStore;
@@ -70,9 +78,9 @@ export class AskNostrBot {
   private legacyPrivateSub?: SubCloser;
   private zapReceiptSub?: SubCloser;
   private zapReceiptPubkey: string | null = null;
-  private activeWorkers = 0;
   private readonly queue: WorkItem[] = [];
-  private readonly maxConcurrent = 3;
+  private activeLocalRequests = 0;
+  private readonly maxConcurrentLocalRequests = 3;
   private stopping = false;
 
   constructor(config: AppConfig) {
@@ -388,10 +396,18 @@ export class AskNostrBot {
   }
 
   private pumpQueue(): void {
-    while (!this.stopping && this.activeWorkers < this.maxConcurrent && this.queue.length > 0) {
-      const next = this.queue.shift();
+    while (!this.stopping && this.queue.length > 0) {
+      const localQueue = this.queue.map((item) => this.usesLocalModel(item));
+      const nextIndex = selectRunnableWorkItemIndex(
+        localQueue,
+        this.activeLocalRequests,
+        this.maxConcurrentLocalRequests,
+      );
+      if (nextIndex < 0) return;
+      const [next] = this.queue.splice(nextIndex, 1);
       if (!next) break;
-      this.activeWorkers++;
+      const isLocalRequest = localQueue[nextIndex] ?? false;
+      if (isLocalRequest) this.activeLocalRequests++;
       const task =
         next.channel === "public"
           ? this.handleEvent(next.event)
@@ -404,10 +420,29 @@ export class AskNostrBot {
           });
         })
         .finally(() => {
-          this.activeWorkers--;
+          if (isLocalRequest) this.activeLocalRequests--;
           this.pumpQueue();
         });
     }
+  }
+
+  private usesLocalModel(item: WorkItem): boolean {
+    const content = item.channel === "private" ? item.content : item.event.content;
+    const command =
+      item.channel === "private"
+        ? parsePrivateBotCommand(content)
+        : parsePublicBotCommand(content, this.config.nostr.pubkey, this.config.nostr.aliases);
+    if (command || !content.trim()) return false;
+
+    const pubkey =
+      item.channel === "private" ? item.senderPubkey : item.event.pubkey.toLowerCase();
+    const preference = this.store.getUserModel(pubkey);
+    const selectedModel = preference
+      ? this.config.agent.availableModels.find(
+          (model) => model.provider === preference.provider && model.model === preference.model,
+        )
+      : this.config.agent.availableModels[0];
+    return selectedModel?.provider === "ollama" || selectedModel?.model.startsWith("ollama/") === true;
   }
 
   private async handlePrivateMessage(

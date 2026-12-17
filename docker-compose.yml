@@ -20,9 +20,15 @@ services:
       XDG_CONFIG_HOME: /tmp/opencode/config
       XDG_DATA_HOME: /tmp/opencode/data
       XDG_CACHE_HOME: /tmp/opencode/cache
+      # OpenCode's ollama/<model> provider reaches host Ollama from inside the container.
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       # Share the same host data directory used by a local `bun run start`.
       - ${ASKNOSTR_DATA_DIR:-./data}:/app/data
+      # Keep the system prompt outside the image and Git; set its path in .env.
+      - ./private:/app/private:ro
 
   # Optional self-contained Ollama service: `docker compose --profile ollama up -d`
   ollama:

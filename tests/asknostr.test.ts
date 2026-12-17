@@ -46,7 +46,7 @@ import {
   parseNip17RelayList,
   resolveBotRelaySet,
 } from "../src/nostr/thread.ts";
-import { AskNostrBot } from "../src/nostr/bot.ts";
+import { AskNostrBot, selectRunnableWorkItemIndex } from "../src/nostr/bot.ts";
 import { buildPrivateMessagePrompt, buildThreadContextPrompt } from "../src/prompt.ts";
 import { BotStore, createStartupBackup } from "../src/store.ts";
 import {
@@ -395,6 +395,15 @@ describe("command parsing and user-scoped stats", () => {
   });
 });
 
+describe("model-aware request scheduling", () => {
+  test("caps local-model requests while allowing hosted requests to bypass a full local queue", () => {
+    expect(selectRunnableWorkItemIndex([true, true, false], 3, 3)).toBe(2);
+    expect(selectRunnableWorkItemIndex([true, false], 2, 3)).toBe(0);
+    expect(selectRunnableWorkItemIndex([true, true], 3, 3)).toBe(-1);
+    expect(selectRunnableWorkItemIndex([false, false], 3, 3)).toBe(0);
+  });
+});
+
 function makeKeypair() {
   const sk = generateSecretKey();
   const pk = getPublicKey(sk);
@@ -436,6 +445,8 @@ describe("env configuration & key parsing", () => {
       AGENT_AVAILABLE_MODELS: "opencode/big-pickle:0",
       AGENT_FALLBACK_PROVIDER: "ollama",
       AGENT_FALLBACK_MODEL: "qwen3.5:4b",
+      AGENT_SYSTEM_PROMPT: "test runtime prompt",
+      OPENCODE_INSTRUCTIONS: "/root/.agents/skills/caveman/SKILL.md",
       BOT_ALIASES: "@asknostr",
     });
 
@@ -455,7 +466,10 @@ describe("env configuration & key parsing", () => {
     ]);
     expect(cfg.agent.fallbackProvider).toBe("ollama");
     expect(cfg.agent.fallbackModel).toBe("qwen3.5:4b");
-    expect(cfg.agent.systemPromptSource).toContain("prompts/system.md");
+    expect(cfg.agent.opencode.instructions).toEqual([
+      "/root/.agents/skills/caveman/SKILL.md",
+    ]);
+    expect(cfg.agent.systemPromptSource).toBe("env:AGENT_SYSTEM_PROMPT");
     expect(cfg.billing.freeAccessPubkeys.size).toBe(0);
   });
 
@@ -514,6 +528,35 @@ describe("env configuration & key parsing", () => {
     expect(() => loadConfig({
       AGENT_AVAILABLE_MODELS: "gpt-test:0,gpt-test:100",
     }, { requireNostrKey: false })).toThrow("duplicate model");
+
+    const cfgOllamaViaOpencode = loadConfig({
+      AGENT_PROVIDER: "opencode",
+      AGENT_AVAILABLE_MODELS: "ollama/qwen3.5:4b:0",
+    }, { requireNostrKey: false });
+    expect(cfgOllamaViaOpencode.agent.provider).toBe("opencode");
+    expect(cfgOllamaViaOpencode.agent.model).toBe("ollama/qwen3.5:4b");
+    expect(cfgOllamaViaOpencode.agent.availableModels).toEqual([
+      {
+        provider: "opencode",
+        model: "ollama/qwen3.5:4b",
+        label: "ollama/qwen3.5:4b",
+        priceSats: 0,
+      },
+    ]);
+
+    const cfgWithLabel = loadConfig({
+      AGENT_PROVIDER: "opencode",
+      AGENT_AVAILABLE_MODELS: "ollama/cloudroom:2bit:0",
+      AGENT_MODEL_LABELS: "ollama/cloudroom:2bit=davidondrej/Qwen4-35B-A3B-Cloudroom-GGUF (2bit)",
+    }, { requireNostrKey: false });
+    expect(cfgWithLabel.agent.availableModels).toEqual([
+      {
+        provider: "opencode",
+        model: "ollama/cloudroom:2bit",
+        label: "davidondrej/Qwen4-35B-A3B-Cloudroom-GGUF (2bit)",
+        priceSats: 0,
+      },
+    ]);
   });
 
   test("normalizes npub, nprofile, and hex pubkeys", () => {
@@ -1334,6 +1377,7 @@ describe("SQLite users/ledger/requests store & agent safety", () => {
     const iso = buildOpencodeIsolatedConfig(true) as {
       mcp: object;
       default_agent: string;
+      websearch: object | false;
       permissions: Array<{ action: string; resource: string; effect: string }>;
       agents: {
         plan: { permissions: Array<{ action: string; resource: string; effect: string }> };
@@ -1346,12 +1390,52 @@ describe("SQLite users/ledger/requests store & agent safety", () => {
       resource: "*",
       effect: "deny",
     });
+    expect(iso.permissions).toContainEqual({
+      action: "websearch",
+      resource: "*",
+      effect: "allow",
+    });
+    expect(iso.permissions.filter((permission) => permission.effect === "allow")).toEqual([
+      { action: "websearch", resource: "*", effect: "allow" },
+    ]);
     expect(iso.agents.plan.permissions).toContainEqual({
       action: "*",
       resource: "*",
       effect: "deny",
     });
-    expect((buildOpencodeIsolatedConfig(false) as any).permissions).toEqual(iso.permissions);
+    expect(iso.agents.plan.permissions).toContainEqual({
+      action: "websearch",
+      resource: "*",
+      effect: "allow",
+    });
+    expect(iso.websearch).toEqual({ provider: "tinyfish" });
+    expect((buildOpencodeIsolatedConfig(false) as any).permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+    ]);
+    expect((buildOpencodeIsolatedConfig(false) as any).websearch).toBe(false);
+    expect((buildOpencodeIsolatedConfig(false) as any).providers).toBeUndefined();
+    const isoWithOllama = buildOpencodeIsolatedConfig(false, {
+      ollamaBaseUrl: "http://host.docker.internal:11434/",
+    }) as any;
+    expect(isoWithOllama.providers).toEqual({
+      ollama: {
+        settings: {
+          baseURL: "http://host.docker.internal:11434/v1",
+        },
+      },
+    });
+    expect(
+      (buildOpencodeIsolatedConfig(false, { ollamaBaseUrl: "http://127.0.0.1:11434/v1" }) as any)
+        .providers.ollama.settings.baseURL,
+    ).toBe("http://127.0.0.1:11434/v1");
+    expect((buildOpencodeIsolatedConfig(false) as any).instructions).toBeUndefined();
+    expect(
+      (
+        buildOpencodeIsolatedConfig(false, {
+          instructions: ["/root/.agents/skills/caveman/SKILL.md"],
+        }) as any
+      ).instructions,
+    ).toEqual(["/root/.agents/skills/caveman/SKILL.md"]);
 
     const jsonl = [
       '{"type":"step_start","part":{"type":"step-start"}}',

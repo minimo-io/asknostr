@@ -12,22 +12,48 @@ import type {
 
 /**
  * Strict OpenCode V2 policy injected via OPENCODE_CONFIG_CONTENT for every run.
- * All tool actions are denied, including shell, filesystem, web and subagents.
+ * All tool actions are denied except the optional read-only websearch action.
  * The built-in plan agent is selected separately on the CLI; this second layer
  * prevents it or provider config from gaining write access to the host.
  */
-export function buildOpencodeIsolatedConfig(_allowWeb: boolean): Record<string, unknown> {
+export function buildOpencodeIsolatedConfig(
+  allowWeb: boolean,
+  options: { ollamaBaseUrl?: string; instructions?: string[] } = {},
+): Record<string, unknown> {
   const denyAll = [{ action: "*", resource: "*", effect: "deny" }];
-  return {
+  const permissions = allowWeb
+    ? [...denyAll, { action: "websearch", resource: "*", effect: "allow" }]
+    : denyAll;
+  const config: Record<string, unknown> = {
     mcp: {},
     default_agent: "plan",
-    permissions: denyAll,
+    permissions,
     agents: {
       plan: {
-        permissions: denyAll,
+        permissions,
       },
     },
+    websearch: allowWeb ? { provider: "tinyfish" } : false,
   };
+  const instructions = (options.instructions ?? []).map((path) => path.trim()).filter(Boolean);
+  if (instructions.length > 0) {
+    config.instructions = instructions;
+  }
+  const ollamaBaseUrl = options.ollamaBaseUrl?.trim().replace(/\/+$/, "");
+  if (ollamaBaseUrl) {
+    // OpenCode's explicit Ollama provider expects the OpenAI-compatible /v1 base URL.
+    const opencodeOllamaUrl = /\/v1$/.test(ollamaBaseUrl)
+      ? ollamaBaseUrl
+      : `${ollamaBaseUrl}/v1`;
+    config.providers = {
+      ollama: {
+        settings: {
+          baseURL: opencodeOllamaUrl,
+        },
+      },
+    };
+  }
+  return config;
 }
 
 /** Extracts the concatenated assistant text from `opencode run --format json` JSONL output. */
@@ -62,9 +88,21 @@ export class OpencodeProvider implements AgentProvider {
   readonly name = "opencode";
   readonly model: string;
   private readonly cfg: AppConfig["agent"]["opencode"];
-  constructor(opts: { model: string; allowWeb: boolean; cfg: AppConfig["agent"]["opencode"] }) {
+  private readonly allowWeb: boolean;
+  private readonly ollamaBaseUrl?: string;
+  private readonly instructions?: string[];
+  constructor(opts: {
+    model: string;
+    allowWeb: boolean;
+    cfg: AppConfig["agent"]["opencode"];
+    ollamaBaseUrl?: string;
+    instructions?: string[];
+  }) {
     this.model = opts.model || "opencode/big-pickle";
     this.cfg = opts.cfg;
+    this.allowWeb = opts.allowWeb;
+    this.ollamaBaseUrl = opts.ollamaBaseUrl;
+    this.instructions = opts.instructions;
   }
 
   resolveMode(): Exclude<OpencodeMode, "auto"> {
@@ -123,7 +161,13 @@ export class OpencodeProvider implements AgentProvider {
     const env: Record<string, string | undefined> = {
       ...buildAgentProcessEnv(process.env),
       PATH: `${dirname(binPath)}:${process.env.PATH ?? ""}`,
-      OPENCODE_CONFIG_CONTENT: JSON.stringify(buildOpencodeIsolatedConfig(false)),
+      OPENCODE_CONFIG_CONTENT: JSON.stringify(
+        buildOpencodeIsolatedConfig(this.allowWeb, {
+          // Keep the configured read-only web search tool, with all other tools denied.
+          ollamaBaseUrl: this.ollamaBaseUrl,
+          instructions: this.instructions,
+        }),
+      ),
     };
     if (this.cfg.serverPassword) env.OPENCODE_SERVER_PASSWORD = this.cfg.serverPassword;
 
@@ -225,7 +269,7 @@ export class OpencodeProvider implements AgentProvider {
     return {
       ok: true,
       provider: `opencode:${mode}`,
-      detail: `OpenCode ready at ${binPath} (model: ${this.model}, agent: plan, tools: denied)`,
+      detail: `OpenCode ready at ${binPath} (model: ${this.model}, agent: plan, tools: ${this.allowWeb ? "websearch only" : "denied"})`,
     };
   }
 }
